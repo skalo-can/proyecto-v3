@@ -52,4 +52,4 @@ def actualizar_perfil(perfil: PerfilInstitucion):
             json.dump(perfil.dict(), f, indent=4, ensure_ascii=False)
         return {"mensaje": "Perfil actualizado exitosamente", "perfil": perfil.dict()}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Error guardando perfil: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Error guardando perfil: {str(e)}") 

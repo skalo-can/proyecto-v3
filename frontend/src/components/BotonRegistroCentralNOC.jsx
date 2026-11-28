@@ -3,20 +3,23 @@ import { useAuth } from "../AuthContext";
 import { useTranslation } from "react-i18next";
 import "./BotonRegistroCentralNOC.css";
 
-export default function BotonRegistroCentralNOC() {
+export default function BotonRegistroCentralNOC({ onConfigRestored }) {
   const { user } = useAuth();
   const { i18n } = useTranslation();
   const isEn = i18n.language?.startsWith("en");
 
-  // Renderizado estricto: solo visible para Super Administrador
   const rolActual = String(user?.rol || "").toLowerCase().trim();
   if (rolActual !== "superadmin") return null;
 
   const [abierto, setAbierto] = useState(false);
+  const [tab, setTab] = useState("registro");
   const [cargando, setCargando] = useState(false);
   const [enviando, setEnviando] = useState(false);
   const [inventario, setInventario] = useState(null);
+  const [estadoCapsula, setEstadoCapsula] = useState(null);
   const [uuidActual, setUuidActual] = useState("");
+  const [uuidRecuperar, setUuidRecuperar] = useState("");
+  const [importarDbEnRestore, setImportarDbEnRestore] = useState(false);
   const [resultado, setResultado] = useState(null);
   const [errorMsg, setErrorMsg] = useState("");
 
@@ -33,10 +36,7 @@ export default function BotonRegistroCentralNOC() {
     ? "http://192.168.5.21:8000"
     : window.location.origin;
 
-  const abrirModal = async () => {
-    setAbierto(true);
-    setResultado(null);
-    setErrorMsg("");
+  const cargarEstadoNodo = async () => {
     setCargando(true);
     try {
       const token = user?.token || localStorage.getItem("token") || "";
@@ -44,10 +44,14 @@ export default function BotonRegistroCentralNOC() {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Error leyendo inventario local");
+      if (!res.ok)
+        throw new Error(
+          data.detail || (isEn ? "Error reading local inventory" : "Error leyendo inventario local")
+        );
 
       setUuidActual(data.identidad?.server_uuid || "");
       setInventario(data.inventario_detectado || null);
+      setEstadoCapsula(data.estado_capsula || null);
       setForm({
         cliente_nombre: data.identidad?.cliente_nombre || "",
         ciudad: data.identidad?.ciudad || "",
@@ -61,6 +65,13 @@ export default function BotonRegistroCentralNOC() {
     } finally {
       setCargando(false);
     }
+  };
+
+  const abrirModal = async () => {
+    setAbierto(true);
+    setResultado(null);
+    setErrorMsg("");
+    await cargarEstadoNodo();
   };
 
   const handleSincronizar = async (e) => {
@@ -80,12 +91,85 @@ export default function BotonRegistroCentralNOC() {
         body: JSON.stringify(form),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "No se pudo registrar el servidor");
+      if (!res.ok)
+        throw new Error(
+          data.detail || (isEn ? "Could not register server" : "No se pudo registrar el servidor")
+        );
 
       setUuidActual(data.server_uuid || uuidActual);
       setInventario(data.inventario_enviado || inventario);
       setForm((prev) => ({ ...prev, regenerar_uuid: false }));
-      setResultado(data);
+      setResultado(
+        isEn
+          ? `Server registered, inventoried, and backed up to NAS (UUID: ${data.server_uuid}).`
+          : data.mensaje
+      );
+      await cargarEstadoNodo();
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  const handleGenerarCapsula = async () => {
+    setEnviando(true);
+    setResultado(null);
+    setErrorMsg("");
+    try {
+      const token = user?.token || localStorage.getItem("token") || "";
+      const res = await fetch(`${apiBase}/api/noc/generar-capsula`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok)
+        throw new Error(
+          data.detail || (isEn ? "Error generating capsule" : "Error generando cápsula")
+        );
+      setResultado(
+        isEn
+          ? `Full migration capsule generated on NAS (${data.db_snapshot_kb} KB).`
+          : data.mensaje
+      );
+      await cargarEstadoNodo();
+    } catch (err) {
+      setErrorMsg(err.message);
+    } finally {
+      setEnviando(false);
+    }
+  };
+
+  const handleRestaurar = async (origen) => {
+    setEnviando(true);
+    setResultado(null);
+    setErrorMsg("");
+    try {
+      const token = user?.token || localStorage.getItem("token") || "";
+      const res = await fetch(`${apiBase}/api/noc/restaurar-capsula`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          origen,
+          incluir_base_datos: origen === "nas" ? importarDbEnRestore : false,
+          server_uuid_objetivo: uuidRecuperar.trim() || uuidActual,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok)
+        throw new Error(
+          data.detail || (isEn ? "Error restoring configuration" : "Error restaurando configuración")
+        );
+      setResultado(
+        isEn
+          ? `Configuration successfully restored from ${origen === "nas" ? "External NAS" : "Central NOC"}.`
+          : data.mensaje
+      );
+      if (typeof onConfigRestored === "function") onConfigRestored();
+      await cargarEstadoNodo();
     } catch (err) {
       setErrorMsg(err.message);
     } finally {
@@ -99,14 +183,9 @@ export default function BotonRegistroCentralNOC() {
         type="button"
         className="noc-reg-trigger-btn"
         onClick={abrirModal}
-        title={
-          isEn
-            ? "Auto-register this server and sync hardware/DICOM inventory with MI_PACS Central"
-            : "Auto-registrar este servidor y enviar inventario completo a MI_PACS Central"
-        }
       >
         <span>🛰️</span>
-        <span>{isEn ? "NOC Global Registry" : "Registro Central NOC"}</span>
+        <span>{isEn ? "NOC Registry & Lifecycle" : "Registro NOC y Ciclo de Vida"}</span>
       </button>
 
       {abierto && (
@@ -116,8 +195,8 @@ export default function BotonRegistroCentralNOC() {
               <h3>
                 🛰️{" "}
                 {isEn
-                  ? "MI_PACS Central — Server Auto-Registration & Inventory"
-                  : "MI_PACS Central — Auto-Registro e Inventario del Servidor"}
+                  ? "MI_PACS Central — Inventory & Server Lifecycle"
+                  : "MI_PACS Central — Inventario y Ciclo de Vida"}
               </h3>
               <button
                 type="button"
@@ -128,15 +207,51 @@ export default function BotonRegistroCentralNOC() {
               </button>
             </div>
 
-            <form onSubmit={handleSincronizar} className="noc-reg-body">
+            <div
+              style={{
+                display: "flex",
+                gap: "8px",
+                padding: "10px 20px",
+                background: "#090c12",
+                borderBottom: "1px solid rgba(255,255,255,0.08)",
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("registro");
+                  setResultado(null);
+                  setErrorMsg("");
+                }}
+                className={tab === "registro" ? "noc-reg-btn-submit" : "noc-reg-btn-cancel"}
+              >
+                {isEn ? "1. Global Registration & Inventory" : "1. Registro e Inventario Global"}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setTab("capsula");
+                  setResultado(null);
+                  setErrorMsg("");
+                }}
+                className={tab === "capsula" ? "noc-reg-btn-submit" : "noc-reg-btn-cancel"}
+              >
+                {isEn ? "2. 5-Year Handover & Recovery Capsule" : "2. Cápsula 5 Años y Recuperación"}
+              </button>
+            </div>
+
+            <div className="noc-reg-body">
               {cargando ? (
                 <div style={{ color: "#fbbf24", fontSize: "13px" }}>
                   {isEn
                     ? "Scanning server hardware, NAS, DICOM, and database..."
                     : "Escaneando hardware, NAS, motor DICOM y base de datos..."}
                 </div>
-              ) : (
-                <>
+              ) : tab === "registro" ? (
+                <form
+                  onSubmit={handleSincronizar}
+                  style={{ display: "flex", flexDirection: "column", gap: "13px" }}
+                >
                   <div className="noc-reg-grid-form">
                     <div className="noc-reg-field full">
                       <label>
@@ -151,15 +266,14 @@ export default function BotonRegistroCentralNOC() {
                         onChange={(e) =>
                           setForm({ ...form, cliente_nombre: e.target.value })
                         }
-                        placeholder="Ej: Clínica Santa María — Sede Norte"
                       />
                     </div>
 
                     <div className="noc-reg-field">
                       <label>
                         {isEn
-                          ? "City (leave blank for IP auto-detect)"
-                          : "Ciudad (vacío = autodetección por IP)"}
+                          ? "City (blank = IP auto-detect)"
+                          : "Ciudad (vacío = autodetección IP)"}
                       </label>
                       <input
                         type="text"
@@ -172,8 +286,8 @@ export default function BotonRegistroCentralNOC() {
                     <div className="noc-reg-field">
                       <label>
                         {isEn
-                          ? "Country (leave blank for IP auto-detect)"
-                          : "País (vacío = autodetección por IP)"}
+                          ? "Country (blank = IP auto-detect)"
+                          : "País (vacío = autodetección IP)"}
                       </label>
                       <input
                         type="text"
@@ -185,7 +299,7 @@ export default function BotonRegistroCentralNOC() {
 
                     <div className="noc-reg-field">
                       <label>
-                        {isEn ? "On-Site IT / Admin Contact" : "Contacto Técnico / Admin en Sitio"}
+                        {isEn ? "On-Site IT Contact" : "Contacto Técnico / Admin en Sitio"}
                       </label>
                       <input
                         type="text"
@@ -193,13 +307,14 @@ export default function BotonRegistroCentralNOC() {
                         onChange={(e) =>
                           setForm({ ...form, contacto_sitio: e.target.value })
                         }
-                        placeholder="Nombre / Teléfono / Email"
                       />
                     </div>
 
                     <div className="noc-reg-field">
                       <label>
-                        {isEn ? "Central NOC Endpoint URL" : "URL de Central de Monitoreo NOC"}
+                        {isEn
+                          ? "Central NOC Endpoint URL"
+                          : "URL de Central de Monitoreo NOC"}
                       </label>
                       <input
                         type="text"
@@ -217,8 +332,8 @@ export default function BotonRegistroCentralNOC() {
                       <div className="noc-reg-inv-title">
                         📋{" "}
                         {isEn
-                          ? `Detected Server Inventory (UUID: ${uuidActual})`
-                          : `Inventario Detectado Automáticamente (UUID: ${uuidActual})`}
+                          ? `Detected Inventory (UUID: ${uuidActual})`
+                          : `Inventario Detectado (UUID: ${uuidActual})`}
                       </div>
                       <div className="noc-reg-inv-list">
                         <span>
@@ -228,22 +343,38 @@ export default function BotonRegistroCentralNOC() {
                           OS: <b>{inventario.so_info}</b>
                         </span>
                         <span>
-                          CPU: <b>{inventario.nucleos_cpu} cores ({inventario.cpu_pct}%)</b>
+                          CPU:{" "}
+                          <b>
+                            {inventario.nucleos_cpu} cores ({inventario.cpu_pct}%)
+                          </b>
                         </span>
                         <span>
-                          RAM: <b>{inventario.ram_total_gb} GB ({inventario.ram_pct}%)</b>
+                          RAM:{" "}
+                          <b>
+                            {inventario.ram_total_gb} GB ({inventario.ram_pct}%)
+                          </b>
                         </span>
                         <span>
-                          NAS: <b>{inventario.disco_nas_libre_gb} / {inventario.disco_nas_total_gb} GB</b>
+                          NAS:{" "}
+                          <b>
+                            {inventario.disco_nas_libre_gb} /{" "}
+                            {inventario.disco_nas_total_gb} GB
+                          </b>
                         </span>
                         <span>
-                          DICOM: <b>{inventario.ae_title_dicom} :{inventario.puerto_dicom} ({inventario.dicom_activo ? "ONLINE" : "DOWN"})</b>
+                          DICOM:{" "}
+                          <b>
+                            {inventario.ae_title_dicom} :{inventario.puerto_dicom} (
+                            {inventario.dicom_activo ? "ONLINE" : "DOWN"})
+                          </b>
                         </span>
                         <span>
-                          Estudios Históricos: <b>{inventario.total_estudios_historico}</b>
+                          {isEn ? "Historical Studies:" : "Estudios Históricos:"}{" "}
+                          <b>{inventario.total_estudios_historico}</b>
                         </span>
                         <span>
-                          Pacientes Históricos: <b>{inventario.total_pacientes_historico}</b>
+                          {isEn ? "Historical Patients:" : "Pacientes Históricos:"}{" "}
+                          <b>{inventario.total_pacientes_historico}</b>
                         </span>
                       </div>
                     </div>
@@ -259,21 +390,22 @@ export default function BotonRegistroCentralNOC() {
                     />
                     <span>
                       {isEn
-                        ? "Generate a brand-new Server UUID (use if this server was cloned from another clinic)"
-                        : "Generar nuevo UUID único de servidor (marcar si este servidor fue clonado de otra clínica)"}
+                        ? "Generate brand-new Server UUID (ONLY if cloned from another hospital)"
+                        : "Generar nuevo UUID único (SOLO si este disco fue clonado de otro hospital)"}
                     </span>
                   </label>
 
-                  {resultado && (
-                    <div className="noc-reg-alert-ok">
-                      ✅ {resultado.mensaje} — UUID: <b>{resultado.server_uuid}</b> (
-                      {resultado.geo_asignada?.ciudad}, {resultado.geo_asignada?.pais})
-                    </div>
-                  )}
-
+                  {resultado && <div className="noc-reg-alert-ok">✅ {resultado}</div>}
                   {errorMsg && <div className="noc-reg-alert-err">⚠️ {errorMsg}</div>}
 
-                  <div className="noc-reg-footer" style={{ padding: "10px 0 0", borderTop: "none", background: "transparent" }}>
+                  <div
+                    className="noc-reg-footer"
+                    style={{
+                      padding: "8px 0 0",
+                      borderTop: "none",
+                      background: "transparent",
+                    }}
+                  >
                     <button
                       type="button"
                       className="noc-reg-btn-cancel"
@@ -288,16 +420,157 @@ export default function BotonRegistroCentralNOC() {
                     >
                       {enviando
                         ? isEn
-                          ? "Syncing with Central..."
-                          : "Sincronizando con Central..."
+                          ? "Syncing..."
+                          : "Sincronizando..."
                         : isEn
                           ? "🛰️ Register & Sync Inventory"
                           : "🛰️ Registrar e Inventariar Ahora"}
                     </button>
                   </div>
-                </>
+                </form>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
+                  <div className="noc-reg-inv-box">
+                    <div className="noc-reg-inv-title">
+                      📦{" "}
+                      {isEn
+                        ? "NAS External Recovery Capsule Status"
+                        : "Estado de Cápsula en Disco NAS Externo"}
+                    </div>
+                    <div style={{ fontSize: "12.5px", color: "#e2e8f0", lineHeight: 1.6 }}>
+                      <div>
+                        {isEn ? "Protected path:" : "Ruta protegida:"}{" "}
+                        <b>{estadoCapsula?.ruta || "/mnt/nas_externo/_mipacs_sys_recovery"}</b>
+                      </div>
+                      <div>
+                        {isEn ? "Identity & Settings:" : "Identidad y Configuración:"}{" "}
+                        <b>
+                          {estadoCapsula?.existe_identidad
+                            ? isEn
+                              ? `✅ Backed up (UUID: ${estadoCapsula?.uuid_en_nas})`
+                              : `✅ Respaldada (UUID: ${estadoCapsula?.uuid_en_nas})`
+                            : isEn
+                              ? "⚠️ Pending"
+                              : "⚠️ Pendiente"}
+                        </b>
+                      </div>
+                      <div>
+                        {isEn ? "Database Snapshot:" : "Snapshot Base de Datos:"}{" "}
+                        <b>
+                          {estadoCapsula?.existe_db
+                            ? isEn
+                              ? `✅ Available (${estadoCapsula?.db_kb} KB)`
+                              : `✅ Disponible (${estadoCapsula?.db_kb} KB)`
+                            : isEn
+                              ? "⚠️ Pending"
+                              : "⚠️ Pendiente"}
+                        </b>
+                      </div>
+                      <div>
+                        {isEn ? "Last updated:" : "Última actualización:"}{" "}
+                        <b>
+                          {estadoCapsula?.fecha_capsula ||
+                            (isEn ? "Not generated yet" : "Sin generar")}
+                        </b>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div
+                    className="noc-reg-inv-box"
+                    style={{ borderColor: "rgba(251,191,36,0.35)" }}
+                  >
+                    <div className="noc-reg-inv-title">
+                      1️⃣{" "}
+                      {isEn
+                        ? "Step before Hardware Replacement (Old Server)"
+                        : "Paso previo a Cambio de Servidor (Equipo Saliente)"}
+                    </div>
+                    <p style={{ fontSize: "12px", color: "#94a3b8", margin: "0 0 10px" }}>
+                      {isEn
+                        ? "Exports UUID, institutional settings, and full PostgreSQL database snapshot to NAS without touching daily 1:00 AM modality folders."
+                        : "Exporta UUID, configuración institucional y base de datos PostgreSQL al NAS sin tocar tus carpetas diarias de la 1:00 AM."}
+                    </p>
+                    <button
+                      type="button"
+                      className="noc-reg-btn-submit"
+                      onClick={handleGenerarCapsula}
+                      disabled={enviando}
+                    >
+                      {enviando
+                        ? isEn
+                          ? "Processing..."
+                          : "Procesando..."
+                        : isEn
+                          ? "📦 Generate Full Capsule Now"
+                          : "📦 Generar Cápsula Completa Ahora"}
+                    </button>
+                  </div>
+
+                  <div className="noc-reg-inv-box">
+                    <div className="noc-reg-inv-title">
+                      2️⃣{" "}
+                      {isEn
+                        ? "Restore Configuration or Migrate to New Hardware"
+                        : "Restaurar Configuración o Migrar a Servidor Nuevo"}
+                    </div>
+                    <label
+                      className="noc-reg-checkbox-row"
+                      style={{ marginBottom: "10px" }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={importarDbEnRestore}
+                        onChange={(e) => setImportarDbEnRestore(e.target.checked)}
+                      />
+                      <span>
+                        {isEn
+                          ? "Also import PostgreSQL database records from NAS (check ONLY on brand-new replacement server)"
+                          : "Importar también registros de base de datos PostgreSQL desde NAS (marcar SOLO en servidor nuevo de reemplazo)"}
+                      </span>
+                    </label>
+                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
+                      <button
+                        type="button"
+                        className="noc-reg-btn-submit"
+                        onClick={() => handleRestaurar("nas")}
+                        disabled={enviando}
+                      >
+                        {isEn
+                          ? "♻️ Restore from External NAS"
+                          : "♻️ Restaurar desde NAS Externo"}
+                      </button>
+                      <button
+                        type="button"
+                        className="noc-reg-btn-cancel"
+                        onClick={() => handleRestaurar("central")}
+                        disabled={enviando}
+                      >
+                        {isEn
+                          ? "☁️ Recover Config from Central NOC"
+                          : "☁️ Recuperar Config desde Central NOC"}
+                      </button>
+                    </div>
+                    <div className="noc-reg-field" style={{ marginTop: "10px" }}>
+                      <label>
+                        {isEn
+                          ? "Historical UUID to recover from Central (optional if public IP matches):"
+                          : "UUID histórico a recuperar desde Central (opcional si coincide la IP pública):"}
+                      </label>
+                      <input
+                        type="text"
+                        value={uuidRecuperar}
+                        onChange={(e) => setUuidRecuperar(e.target.value)}
+                        placeholder={uuidActual}
+                      />
+                    </div>
+                  </div>
+
+                  {resultado && <div className="noc-reg-alert-ok">✅ {resultado}</div>}
+                  {errorMsg && <div className="noc-reg-alert-err">⚠️ {errorMsg}</div>}
+                </div>
               )}
-            </form>
+            </div>
           </div>
         </div>
       )}

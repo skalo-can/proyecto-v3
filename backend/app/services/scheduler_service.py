@@ -321,4 +321,4 @@ def reprogramar_cron_backup(nueva_hora_str: str):
         print(f"🔄 [SCHEDULER REPROGRAMADO] Próximo ciclo cambiado a: {nueva_hora_str}")
         return True
     except Exception as e:
-        return False
+        return False 

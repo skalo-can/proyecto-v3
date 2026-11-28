@@ -1,3 +1,4 @@
+import gzip
 import hashlib
 import hmac
 import json
@@ -9,16 +10,18 @@ import threading
 import time
 import urllib.request
 import uuid
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from app.core.auth import obtener_usuario_actual
-from app.core.database import SessionLocal, get_db
+from app.core.database import Base, SessionLocal, engine, get_db
 from app.models.estudio import Estudio
 
 router = APIRouter(prefix="/noc", tags=["Central NOC & Soporte"])
@@ -29,8 +32,57 @@ CENTRAL_HMAC_SECRET = os.getenv(
     "CENTRAL_MASTER_HMAC_SECRET", "MI_PACS_CENTRAL_HMAC_2026_SUPER_SECRETO"
 ).encode("utf-8")
 
-IDENTITY_FILE = Path(__file__).resolve().parents[2] / "noc_node_identity.json"
+BACKEND_ROOT = Path(__file__).resolve().parents[2]
+IDENTITY_FILE = BACKEND_ROOT / "noc_node_identity.json"
+
 _agent_started = False
+_ultimo_dia_capsula_auto: Optional[str] = None
+
+
+def _resolver_archivo_json_local(nombre_archivo: str) -> Path:
+    ruta_cwd = Path(nombre_archivo)
+    if ruta_cwd.exists():
+        return ruta_cwd
+    ruta_backend = BACKEND_ROOT / nombre_archivo
+    if ruta_backend.exists():
+        return ruta_backend
+    return ruta_cwd
+
+
+def obtener_dir_recuperacion_nas() -> Path:
+    candidatos = [
+        Path("/mnt/nas_externo"),
+        Path("D:/MI_PACS_NAS_EXTERNAL"),
+    ]
+    for ruta in candidatos:
+        if ruta.exists():
+            recovery_dir = ruta / "_mipacs_sys_recovery"
+            recovery_dir.mkdir(parents=True, exist_ok=True)
+            return recovery_dir
+
+    fallback = BACKEND_ROOT / "storage" / "_mipacs_sys_recovery"
+    fallback.mkdir(parents=True, exist_ok=True)
+    return fallback
+
+
+def _json_serializador(obj: Any):
+    if isinstance(obj, (datetime, date)):
+        return obj.isoformat()
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, uuid.UUID):
+        return str(obj)
+    if isinstance(obj, bytes):
+        return obj.decode("utf-8", errors="ignore")
+    return str(obj)
+
+
+def guardar_identidad(identidad: dict) -> dict:
+    try:
+        IDENTITY_FILE.write_text(json.dumps(identidad, indent=2, ensure_ascii=False), encoding="utf-8")
+    except Exception as e:
+        print(f"[NOC] Aviso escribiendo identidad local: {e}")
+    return identidad
 
 
 def obtener_o_crear_identidad() -> dict:
@@ -42,7 +94,18 @@ def obtener_o_crear_identidad() -> dict:
         except Exception:
             pass
 
-    # En instalaciones nuevas deja pais/ciudad/lat/lng en None para que la Central geolocalice por IP automáticamente
+    capsula_path = obtener_dir_recuperacion_nas() / "server_identity_capsule.json"
+    if capsula_path.exists():
+        try:
+            capsula = json.loads(capsula_path.read_text(encoding="utf-8"))
+            if capsula.get("identidad", {}).get("server_uuid"):
+                identidad_recuperada = capsula["identidad"]
+                guardar_identidad(identidad_recuperada)
+                print(f"♻️ [NOC] Identidad recuperada automáticamente desde NAS: {identidad_recuperada['server_uuid']}")
+                return identidad_recuperada
+        except Exception as e:
+            print(f"[NOC] No se pudo leer cápsula NAS en arranque: {e}")
+
     lat_env = os.getenv("MIPACS_LAT")
     lng_env = os.getenv("MIPACS_LNG")
     identidad = {
@@ -60,14 +123,6 @@ def obtener_o_crear_identidad() -> dict:
     return identidad
 
 
-def guardar_identidad(identidad: dict) -> dict:
-    try:
-        IDENTITY_FILE.write_text(json.dumps(identidad, indent=2, ensure_ascii=False), encoding="utf-8")
-    except Exception as e:
-        print(f"[NOC] No se pudo escribir identidad local: {e}")
-    return identidad
-
-
 def resolver_url_central(identidad: Optional[dict] = None) -> str:
     if identidad and identidad.get("central_noc_url"):
         return str(identidad["central_noc_url"]).rstrip("/")
@@ -76,7 +131,7 @@ def resolver_url_central(identidad: Optional[dict] = None) -> str:
 
 def enviar_paquete_firmado(endpoint: str, payload: dict, url_base: Optional[str] = None) -> dict:
     destino = (url_base or resolver_url_central()).rstrip("/")
-    raw_body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    raw_body = json.dumps(payload, ensure_ascii=False, default=_json_serializador).encode("utf-8")
     timestamp = str(int(time.time()))
     mensaje = f"{timestamp}.".encode("utf-8") + raw_body
     firma = hmac.new(CENTRAL_HMAC_SECRET, mensaje, hashlib.sha256).hexdigest()
@@ -91,10 +146,294 @@ def enviar_paquete_firmado(endpoint: str, payload: dict, url_base: Optional[str]
             "X-Mipacs-Signature": firma,
         },
     )
-    with urllib.request.urlopen(req, timeout=10) as resp:
+    with urllib.request.urlopen(req, timeout=12) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
 
+# =========================================================
+# CÁPSULA DE PORTABILIDAD Y AUTO-RECUPERACIÓN (NAS + DB)
+# =========================================================
+def _leer_configuracion_operativa_actual() -> dict:
+    perfil_data = {}
+    ruta_perfil = _resolver_archivo_json_local("perfil_institucion.json")
+    if ruta_perfil.exists():
+        try:
+            perfil_data = json.loads(ruta_perfil.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    backup_json_data = {}
+    ruta_backup_cfg = _resolver_archivo_json_local("backup_config.json")
+    if ruta_backup_cfg.exists():
+        try:
+            backup_json_data = json.loads(ruta_backup_cfg.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+
+    dicom_data = {"ae_title": "MIPACS", "ip": "127.0.0.1", "port": 11112, "client_ae": "WEASIS"}
+    nodos_dicom_data = []
+    pacs_data = {"hora_backup": "01:00", "umbral_purga": 80}
+
+    db = SessionLocal()
+    try:
+        from app.crud.dicom_config_crud import get_config, get_nodos
+        from app.models.dicom_config import NodoDestinoDicom
+
+        cfg = get_config(db)
+        if cfg:
+            dicom_data = {
+                "ae_title": getattr(cfg, "ae_title", "MIPACS"),
+                "ip": getattr(cfg, "ip", "127.0.0.1"),
+                "port": int(getattr(cfg, "port", 11112)),
+                "client_ae": getattr(cfg, "client_ae", "WEASIS"),
+            }
+
+        cols_nodo = [c.name for c in NodoDestinoDicom.__table__.columns if c.name != "id"]
+        for nodo in get_nodos(db):
+            nodos_dicom_data.append({col: getattr(nodo, col, None) for col in cols_nodo})
+    except Exception:
+        pass
+
+    try:
+        from app.models.pacs_config import PACSConfig
+        pc = db.query(PACSConfig).first()
+        if pc:
+            pacs_data = {
+                "hora_backup": getattr(pc, "hora_backup", "01:00"),
+                "umbral_purga": int(getattr(pc, "umbral_purga", 80)),
+            }
+    except Exception:
+        pass
+    finally:
+        db.close()
+
+    return {
+        "perfil_institucion": perfil_data,
+        "backup_config_json": backup_json_data,
+        "dicom_config": dicom_data,
+        "nodos_destino_dicom": nodos_dicom_data,
+        "pacs_config": pacs_data,
+    }
+
+
+def generar_capsula_migracion(incluir_base_datos: bool = True) -> dict:
+    recovery_dir = obtener_dir_recuperacion_nas()
+    identidad = obtener_o_crear_identidad()
+    config_operativa = _leer_configuracion_operativa_actual()
+
+    capsula_identidad = {
+        "generado_utc": datetime.now(timezone.utc).isoformat(),
+        "hostname_origen": socket.gethostname(),
+        "identidad": identidad,
+        "configuracion_operativa": config_operativa,
+    }
+    archivo_id = recovery_dir / "server_identity_capsule.json"
+    archivo_id.write_text(
+        json.dumps(capsula_identidad, indent=2, ensure_ascii=False, default=_json_serializador),
+        encoding="utf-8",
+    )
+
+    tablas_exportadas = {}
+    db_snapshot_bytes = 0
+
+    if incluir_base_datos:
+        tablas_dump = {}
+        with engine.connect() as conn:
+            for table in Base.metadata.sorted_tables:
+                try:
+                    rows = conn.execute(table.select()).mappings().all()
+                    tablas_dump[table.name] = [dict(r) for r in rows]
+                    tablas_exportadas[table.name] = len(rows)
+                except Exception as e:
+                    print(f"[NOC] Aviso exportando tabla {table.name}: {e}")
+
+        paquete_db = {
+            "generado_utc": datetime.now(timezone.utc).isoformat(),
+            "server_uuid": identidad["server_uuid"],
+            "motor": engine.dialect.name,
+            "tablas": tablas_dump,
+        }
+        archivo_db = recovery_dir / "mipacs_db_snapshot.json.gz"
+        raw_json = json.dumps(paquete_db, ensure_ascii=False, default=_json_serializador).encode("utf-8")
+        with gzip.open(archivo_db, "wb", compresslevel=6) as gz:
+            gz.write(raw_json)
+        db_snapshot_bytes = archivo_db.stat().st_size
+
+    return {
+        "ruta_capsula": str(recovery_dir),
+        "server_uuid": identidad["server_uuid"],
+        "generado_utc": capsula_identidad["generado_utc"],
+        "db_incluida": incluir_base_datos,
+        "db_snapshot_kb": round(db_snapshot_bytes / 1024, 2),
+        "conteo_tablas": tablas_exportadas,
+    }
+
+
+def aplicar_configuracion_restaurada(identidad: dict, config_op: dict, recargar_servicios: bool = False):
+    if identidad and identidad.get("server_uuid"):
+        guardar_identidad(identidad)
+
+    perfil_data = config_op.get("perfil_institucion")
+    if isinstance(perfil_data, dict) and perfil_data:
+        try:
+            ruta_perfil = _resolver_archivo_json_local("perfil_institucion.json")
+            ruta_perfil.write_text(json.dumps(perfil_data, indent=4, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    backup_json_data = config_op.get("backup_config_json")
+    if isinstance(backup_json_data, dict) and backup_json_data:
+        try:
+            ruta_backup = _resolver_archivo_json_local("backup_config.json")
+            ruta_backup.write_text(json.dumps(backup_json_data, indent=4, ensure_ascii=False), encoding="utf-8")
+        except Exception:
+            pass
+
+    db = SessionLocal()
+    try:
+        dicom_cfg = config_op.get("dicom_config")
+        if isinstance(dicom_cfg, dict) and dicom_cfg.get("ae_title"):
+            from app.crud.dicom_config_crud import get_config, create_default_config
+            cfg = get_config(db) or create_default_config(db)
+            cfg.ae_title = dicom_cfg["ae_title"]
+            cfg.ip = dicom_cfg.get("ip", cfg.ip)
+            cfg.port = int(dicom_cfg.get("port", 11112))
+            cfg.client_ae = dicom_cfg.get("client_ae", cfg.client_ae)
+            db.commit()
+
+            if recargar_servicios:
+                try:
+                    from app.services.dicom_service import reiniciar_servidor_dicom
+                    reiniciar_servidor_dicom(cfg.ae_title, cfg.port)
+                except Exception:
+                    pass
+
+        nodos_guardados = config_op.get("nodos_destino_dicom")
+        if isinstance(nodos_guardados, list) and nodos_guardados:
+            from app.models.dicom_config import NodoDestinoDicom
+            existentes = db.query(NodoDestinoDicom).all()
+            claves_existentes = {
+                (getattr(n, "ae_title", ""), getattr(n, "ip", ""), getattr(n, "port", 0))
+                for n in existentes
+            }
+            cols_validas = {c.name for c in NodoDestinoDicom.__table__.columns if c.name != "id"}
+            for item in nodos_guardados:
+                clave = (item.get("ae_title", ""), item.get("ip", ""), item.get("port", 0))
+                if clave not in claves_existentes:
+                    filtrado = {k: v for k, v in item.items() if k in cols_validas}
+                    db.add(NodoDestinoDicom(**filtrado))
+            db.commit()
+
+        pacs_cfg = config_op.get("pacs_config")
+        if isinstance(pacs_cfg, dict) and pacs_cfg.get("hora_backup"):
+            from app.models.pacs_config import PACSConfig
+            pc = db.query(PACSConfig).first()
+            if not pc:
+                pc = PACSConfig()
+                db.add(pc)
+            pc.hora_backup = pacs_cfg["hora_backup"]
+            pc.umbral_purga = int(pacs_cfg.get("umbral_purga", 80))
+            db.commit()
+
+            if recargar_servicios:
+                try:
+                    from app.services.scheduler_service import reprogramar_cron_backup
+                    reprogramar_cron_backup(pc.hora_backup)
+                except Exception:
+                    pass
+    except Exception as e:
+        db.rollback()
+        print(f"[NOC] Aviso aplicando config restaurada: {e}")
+    finally:
+        db.close()
+
+
+def restaurar_base_datos_desde_capsula() -> dict:
+    archivo_db = obtener_dir_recuperacion_nas() / "mipacs_db_snapshot.json.gz"
+    if not archivo_db.exists():
+        raise FileNotFoundError("No se encontró mipacs_db_snapshot.json.gz en el NAS externo.")
+
+    with gzip.open(archivo_db, "rb") as gz:
+        paquete = json.loads(gz.read().decode("utf-8"))
+
+    tablas_data = paquete.get("tablas", {})
+    insertados = {}
+
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            filas = tablas_data.get(table.name, [])
+            if not filas:
+                continue
+
+            cols_validas = {c.name for c in table.columns}
+            ids_existentes = set()
+            if "id" in cols_validas:
+                res = conn.execute(text(f"SELECT id FROM {table.name}")).fetchall()
+                ids_existentes = {r[0] for r in res}
+
+            nuevas = []
+            for fila in filas:
+                limpia = {}
+                for k, v in fila.items():
+                    if k not in cols_validas:
+                        continue
+                    col_obj = table.c[k]
+                    if isinstance(v, str) and hasattr(col_obj.type, "python_type"):
+                        try:
+                            if col_obj.type.python_type is datetime:
+                                v = datetime.fromisoformat(v)
+                            elif col_obj.type.python_type is date:
+                                v = date.fromisoformat(v[:10])
+                        except Exception:
+                            pass
+                    limpia[k] = v
+
+                if "id" in limpia and limpia["id"] in ids_existentes:
+                    continue
+                nuevas.append(limpia)
+
+            if nuevas:
+                conn.execute(table.insert(), nuevas)
+            insertados[table.name] = len(nuevas)
+
+        if engine.dialect.name == "postgresql":
+            for table in Base.metadata.sorted_tables:
+                if "id" in table.c:
+                    try:
+                        conn.execute(
+                            text(
+                                f"SELECT setval(pg_get_serial_sequence('{table.name}', 'id'), "
+                                f"COALESCE((SELECT MAX(id) FROM {table.name}), 1), "
+                                f"(SELECT MAX(id) IS NOT NULL FROM {table.name}))"
+                            )
+                        )
+                    except Exception:
+                        pass
+
+    return {"tablas_restauradas": insertados, "generado_utc": paquete.get("generado_utc")}
+
+
+def auto_restaurar_config_en_arranque():
+    if IDENTITY_FILE.exists():
+        return
+    capsula_path = obtener_dir_recuperacion_nas() / "server_identity_capsule.json"
+    if not capsula_path.exists():
+        return
+    try:
+        capsula = json.loads(capsula_path.read_text(encoding="utf-8"))
+        aplicar_configuracion_restaurada(
+            capsula.get("identidad", {}),
+            capsula.get("configuracion_operativa", {}),
+            recargar_servicios=False,
+        )
+        print("✅ [NOC] Configuración institucional, DICOM e identidad restauradas automáticamente desde NAS.")
+    except Exception as e:
+        print(f"[NOC] Error en auto-restauración de arranque: {e}")
+
+
+# =========================================================
+# INVENTARIO DE HARDWARE, NAS Y DICOM
+# =========================================================
 def _obtener_modelo_cpu() -> str:
     if os.path.exists("/proc/cpuinfo"):
         try:
@@ -137,19 +476,14 @@ def _obtener_memoria_sistema() -> tuple[float, float]:
 
 def obtener_info_dicom(db: Session) -> dict:
     puerto = 11112
-    ae_title = "MIPACS_SCP"
+    ae_title = "MIPACS"
     try:
         from app.crud.dicom_config_crud import get_config
         cfg = get_config(db)
         if cfg:
             if getattr(cfg, "port", None):
                 puerto = int(cfg.port)
-            ae_title = (
-                getattr(cfg, "ae_title", None)
-                or getattr(cfg, "calling_aet", None)
-                or getattr(cfg, "aet", None)
-                or "MIPACS_SCP"
-            )
+            ae_title = getattr(cfg, "ae_title", None) or "MIPACS"
     except Exception:
         pass
 
@@ -164,8 +498,7 @@ def obtener_info_dicom(db: Session) -> dict:
 
 
 def recolectar_inventario_y_metricas() -> dict:
-    # 1. Almacenamiento NAS
-    ruta_nas = "D:/MI_PACS_NAS_EXTERNAL" if os.name == "nt" else "/mnt/nas_externo"
+    ruta_nas = "/mnt/nas_externo" if os.path.exists("/mnt/nas_externo") else "D:/MI_PACS_NAS_EXTERNAL"
     if not os.path.exists(ruta_nas):
         ruta_nas = "D:/" if os.name == "nt" else "/"
     try:
@@ -176,7 +509,6 @@ def recolectar_inventario_y_metricas() -> dict:
         nas_total_gb = 0.0
         nas_libre_gb = 0.0
 
-    # 2. CPU y RAM
     ram_total_gb, ram_pct = _obtener_memoria_sistema()
     cpu_pct = 10.0
     try:
@@ -189,11 +521,10 @@ def recolectar_inventario_y_metricas() -> dict:
             except Exception:
                 pass
 
-    # 3. DICOM y Contadores Históricos de Base de Datos
     estudios_24h = 0
     total_estudios = 0
     total_pacientes = 0
-    dicom_info = {"dicom_activo": True, "puerto_dicom": 11112, "ae_title_dicom": "MIPACS_SCP"}
+    dicom_info = {"dicom_activo": True, "puerto_dicom": 11112, "ae_title_dicom": "MIPACS"}
 
     db = SessionLocal()
     try:
@@ -215,9 +546,8 @@ def recolectar_inventario_y_metricas() -> dict:
     finally:
         db.close()
 
-    hostname = socket.gethostname()
     return {
-        "hostname": hostname,
+        "hostname": socket.gethostname(),
         "so_info": f"{platform.system()} {platform.release()} ({platform.machine()})",
         "cpu_modelo": _obtener_modelo_cpu(),
         "nucleos_cpu": os.cpu_count() or 1,
@@ -239,6 +569,10 @@ def recolectar_inventario_y_metricas() -> dict:
 
 
 def construir_payload_registro(identidad: dict, inv: dict) -> dict:
+    inv_con_config = {
+        **inv,
+        "config_backup": _leer_configuracion_operativa_actual(),
+    }
     return {
         "server_uuid": identidad["server_uuid"],
         "cliente_nombre": identidad["cliente_nombre"],
@@ -262,11 +596,12 @@ def construir_payload_registro(identidad: dict, inv: dict) -> dict:
         "total_estudios_historico": inv["total_estudios_historico"],
         "total_pacientes_historico": inv["total_pacientes_historico"],
         "contacto_sitio": identidad.get("contacto_sitio", ""),
-        "inventario_completo": inv,
+        "inventario_completo": inv_con_config,
     }
 
 
 def _ciclo_telemetria_background():
+    global _ultimo_dia_capsula_auto
     registrado = False
 
     while True:
@@ -297,6 +632,13 @@ def _ciclo_telemetria_background():
                 },
                 url_base=url_central,
             )
+
+            ahora_local = datetime.now()
+            hoy_str = ahora_local.strftime("%Y-%m-%d")
+            if ahora_local.hour == 1 and ahora_local.minute >= 45 and _ultimo_dia_capsula_auto != hoy_str:
+                generar_capsula_migracion(incluir_base_datos=True)
+                _ultimo_dia_capsula_auto = hoy_str
+                print(f"📦 [NOC] Cápsula nocturna de sistema generada exitosamente ({hoy_str} 01:45).")
         except Exception:
             registrado = False
 
@@ -323,7 +665,7 @@ def _validar_superadmin(usuario: Any):
 
 
 # =========================================================
-# ENDPOINTS DE AUTO-REGISTRO E INVENTARIO (SOLO SUPERADMIN)
+# ENDPOINTS DE AUTO-REGISTRO, INVENTARIO Y RECUPERACIÓN (SUPERADMIN)
 # =========================================================
 class RegistroInventarioIn(BaseModel):
     cliente_nombre: str
@@ -334,14 +676,41 @@ class RegistroInventarioIn(BaseModel):
     regenerar_uuid: bool = False
 
 
+class RestaurarCapsulaIn(BaseModel):
+    origen: str = "nas"
+    incluir_base_datos: bool = False
+    server_uuid_objetivo: Optional[str] = None
+
+
 @router.get("/config-nodo")
 def obtener_configuracion_nodo(usuario=Depends(obtener_usuario_actual)):
     _validar_superadmin(usuario)
     identidad = obtener_o_crear_identidad()
     inventario = recolectar_inventario_y_metricas()
+
+    recovery_dir = obtener_dir_recuperacion_nas()
+    id_cap = recovery_dir / "server_identity_capsule.json"
+    db_cap = recovery_dir / "mipacs_db_snapshot.json.gz"
+
+    estado_capsula = {
+        "existe_identidad": id_cap.exists(),
+        "existe_db": db_cap.exists(),
+        "ruta": str(recovery_dir),
+        "fecha_capsula": None,
+        "db_kb": round(db_cap.stat().st_size / 1024, 2) if db_cap.exists() else 0,
+    }
+    if id_cap.exists():
+        try:
+            meta = json.loads(id_cap.read_text(encoding="utf-8"))
+            estado_capsula["fecha_capsula"] = meta.get("generado_utc")
+            estado_capsula["uuid_en_nas"] = meta.get("identidad", {}).get("server_uuid")
+        except Exception:
+            pass
+
     return {
         "identidad": identidad,
         "inventario_detectado": inventario,
+        "estado_capsula": estado_capsula,
     }
 
 
@@ -364,12 +733,13 @@ def registrar_e_inventariar_servidor(
     if payload.central_noc_url and payload.central_noc_url.strip():
         identidad["central_noc_url"] = payload.central_noc_url.strip().rstrip("/")
 
-    # Si cambió la ciudad/país manualmente, limpiar lat/lng anteriores para que la Central recalcule o use IP
     if payload.ciudad or payload.pais:
         identidad["lat"] = None
         identidad["lng"] = None
 
     guardar_identidad(identidad)
+    generar_capsula_migracion(incluir_base_datos=False)
+
     inventario = recolectar_inventario_y_metricas()
     url_central = resolver_url_central(identidad)
 
@@ -398,13 +768,83 @@ def registrar_e_inventariar_servidor(
             "server_uuid": identidad["server_uuid"],
             "geo_asignada": resp_registro.get("geo", {}),
             "inventario_enviado": inventario,
-            "mensaje": "Servidor registrado e inventariado correctamente en MI_PACS Central.",
+            "mensaje": "Servidor registrado, inventariado y respaldado en NAS correctamente.",
         }
     except Exception as e:
         raise HTTPException(
             status_code=502,
             detail=f"Error conectando con MI_PACS Central ({url_central}): {str(e)}",
         )
+
+
+@router.post("/generar-capsula")
+def endpoint_generar_capsula(usuario=Depends(obtener_usuario_actual)):
+    _validar_superadmin(usuario)
+    try:
+        res = generar_capsula_migracion(incluir_base_datos=True)
+        return {
+            "status": "ok",
+            "mensaje": f"Cápsula completa generada en NAS ({res['db_snapshot_kb']} KB).",
+            **res,
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error generando cápsula de migración: {str(e)}")
+
+
+@router.post("/restaurar-capsula")
+def endpoint_restaurar_capsula(
+    payload: RestaurarCapsulaIn,
+    usuario=Depends(obtener_usuario_actual),
+):
+    _validar_superadmin(usuario)
+    identidad_actual = obtener_o_crear_identidad()
+
+    if payload.origen == "central":
+        url_central = resolver_url_central(identidad_actual)
+        try:
+            resp = enviar_paquete_firmado(
+                "/api/v1/nodes/restore-config",
+                {
+                    "server_uuid": (payload.server_uuid_objetivo or identidad_actual["server_uuid"]).strip(),
+                    "hostname": socket.gethostname(),
+                },
+                url_base=url_central,
+            )
+            aplicar_configuracion_restaurada(
+                resp.get("identidad", {}),
+                resp.get("configuracion_operativa", {}),
+                recargar_servicios=True,
+            )
+            return {
+                "status": "ok",
+                "mensaje": f"Configuración y DICOM recuperados desde MI_PACS Central (UUID: {resp.get('identidad', {}).get('server_uuid')}).",
+            }
+        except Exception as e:
+            raise HTTPException(status_code=502, detail=f"No se pudo recuperar desde Central NOC: {str(e)}")
+
+    capsula_path = obtener_dir_recuperacion_nas() / "server_identity_capsule.json"
+    if not capsula_path.exists():
+        raise HTTPException(status_code=404, detail="No existe cápsula previa en el NAS externo.")
+
+    try:
+        capsula = json.loads(capsula_path.read_text(encoding="utf-8"))
+        aplicar_configuracion_restaurada(
+            capsula.get("identidad", {}),
+            capsula.get("configuracion_operativa", {}),
+            recargar_servicios=True,
+        )
+        detalle_db = ""
+        if payload.incluir_base_datos:
+            res_db = restaurar_base_datos_desde_capsula()
+            total_filas = sum(res_db.get("tablas_restauradas", {}).values())
+            detalle_db = f" + {total_filas} registros de PostgreSQL importados."
+
+        return {
+            "status": "ok",
+            "mensaje": f"Configuración restaurada desde NAS (UUID: {capsula.get('identidad', {}).get('server_uuid')}){detalle_db}",
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Error restaurando desde NAS: {str(e)}")
 
 
 # =========================================================

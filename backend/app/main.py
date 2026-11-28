@@ -77,7 +77,7 @@ from app.api.dicom_modalities_api import router as dicom_modalities_router
 from app.api.ris_tecnologo_api import router as tecnologo_api
 from app.api.usuario_api import router as usuario_api
 from app.api import email_api  # 🔥 Agregamos el nuevo router de correos
-from app.api.noc_bridge_api import router as noc_bridge_router, iniciar_agente_noc
+from app.api.noc_bridge_api import router as noc_bridge_router, iniciar_agente_noc, auto_restaurar_config_en_arranque
 
 # Servidor DICOM dinámico y Scheduler
 from app.services.dicom_service import reiniciar_servidor_dicom
@@ -270,6 +270,7 @@ def startup_event():
     from app.models import dicom_config  
     Base.metadata.create_all(bind=engine)
     # ----------------------------------------------------
+    auto_restaurar_config_en_arranque()
 
     db = SessionLocal()
     try:
@@ -403,4 +404,4 @@ if os.path.exists(DIST_DIR):
         return FileResponse(os.path.join(DIST_DIR, "index.html"))
 else:
     print(f"⚠️ ADVERTENCIA: No se encontró la carpeta compilada de React en: {DIST_DIR}")
-    print("⚠️ Ejecuta 'npm run build' en la carpeta frontend para usar la versión de producción.")
+    print("⚠️ Ejecuta 'npm run build' en la carpeta frontend para usar la versión de producción.") 

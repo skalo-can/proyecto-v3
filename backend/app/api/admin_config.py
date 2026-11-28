@@ -51,4 +51,4 @@ def guardar_configuracion(payload: ConfigSchema, db: Session = Depends(get_db)):
     if not exito:
         raise HTTPException(status_code=500, detail="No se pudo reprogramar el reloj del sistema.")
         
-    return {"status": "ok", "message": "Configuración del sistema actualizada globalmente"}
+    return {"status": "ok", "message": "Configuración del sistema actualizada globalmente"} 

@@ -70,4 +70,4 @@ def delete_nodo(db: Session, nodo_id: int):
         db.delete(nodo)
         db.commit()
         return True
-    return False
+    return False 

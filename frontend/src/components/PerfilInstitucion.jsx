@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useAuth } from "../AuthContext";
 import { useTranslation } from "react-i18next";
 import BotonRegistroCentralNOC from "./BotonRegistroCentralNOC";
@@ -29,8 +29,7 @@ export default function PerfilInstitucion() {
     { id: "XA", nombre: t('perfil_institucion.mod_xa') }
   ];
 
-  // 🚀 CARGAR DATOS REALES AL MONTAR EL COMPONENTE
-  useEffect(() => {
+  const cargarPerfil = useCallback(() => {
     fetch(`${window.API_URL}/api/admin/perfil-institucion`, {
       headers: { Authorization: `Bearer ${token}` }
     })
@@ -42,6 +41,11 @@ export default function PerfilInstitucion() {
       })
       .catch(err => console.error("Error cargando perfil institucional:", err));
   }, [token]);
+
+  // 🚀 CARGAR DATOS REALES AL MONTAR EL COMPONENTE
+  useEffect(() => {
+    cargarPerfil();
+  }, [cargarPerfil]);
 
   const handleChange = (e) => {
     const { name, value } = e.target;
@@ -63,7 +67,7 @@ export default function PerfilInstitucion() {
     setPerfil(prev => ({ ...prev, envio_automatico: !prev.envio_automatico }));
   };
 
-  // 🚀 GUARDAR DATOS REALES EN EL BACKEND
+  // 🚀 GUARDAR DATOS REALES EN EL BACKEND Y ACTUALIZAR CÁPSULA EN NAS
   const guardarPerfil = async () => {
     setLoading(true);
     try {
@@ -77,6 +81,12 @@ export default function PerfilInstitucion() {
       });
       
       if (res.ok) {
+        // Actualizar espejo silencioso de configuración en el NAS externo
+        fetch(`${window.API_URL}/api/noc/generar-capsula`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` }
+        }).catch(() => {});
+
         alert(t('perfil_institucion.msg_exito'));
       } else {
         alert(t('perfil_institucion.msg_error_servidor'));
@@ -181,7 +191,7 @@ export default function PerfilInstitucion() {
           {t('perfil_institucion.titulo')}
         </h2>
         <div style={{ minWidth: '215px', maxWidth: '100%', flexShrink: 0 }}>
-          <BotonRegistroCentralNOC />
+          <BotonRegistroCentralNOC onConfigRestored={cargarPerfil} />
         </div>
       </div>
       
