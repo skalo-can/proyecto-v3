@@ -1,4 +1,4 @@
-import gzip
+﻿import gzip
 import hashlib
 import hmac
 import json
@@ -870,7 +870,7 @@ def endpoint_restaurar_capsula(
 
 
 # =========================================================
-# ENDPOINTS DE MESA DE AYUDA Y CHAT BIDIRECCIONAL EN VIVO
+# ENDPOINTS DE MESA DE AYUDA, CHAT Y ESCRITORIO REMOTO WEBRTC
 # =========================================================
 class SolicitudSoporteIn(BaseModel):
     modulo: str = "VISOR_MPR3D"
@@ -883,6 +883,10 @@ class MensajeChatHospitalIn(BaseModel):
     mensaje: str
 
 
+class AutorizarRemotoIn(BaseModel):
+    codigo_ticket: str
+
+
 def _extraer_datos_usuario(usuario: Any) -> tuple[str, str]:
     if isinstance(usuario, dict):
         nombre = usuario.get("nombre") or usuario.get("username") or "Usuario Clínico"
@@ -891,6 +895,23 @@ def _extraer_datos_usuario(usuario: Any) -> tuple[str, str]:
         nombre = getattr(usuario, "nombre", None) or getattr(usuario, "username", None) or "Usuario Clínico"
         rol = getattr(usuario, "rol", "medico")
     return str(nombre), str(rol)
+
+
+def _construir_ws_webrtc_firmado(url_central: str, session_id: str, server_uuid: str) -> str:
+    base_navegador = url_central.replace("host.docker.internal", "127.0.0.1")
+    if base_navegador.startswith("https://"):
+        ws_base = "wss://" + base_navegador[len("https://"):]
+    elif base_navegador.startswith("http://"):
+        ws_base = "ws://" + base_navegador[len("http://"):]
+    else:
+        ws_base = f"ws://{base_navegador}"
+
+    ts = str(int(time.time()))
+    sig = hmac.new(
+        CENTRAL_HMAC_SECRET, f"{ts}.{session_id}.{server_uuid}".encode("utf-8"), hashlib.sha256
+    ).hexdigest()
+    query = urllib.parse.urlencode({"server_uuid": server_uuid, "ts": ts, "sig": sig})
+    return f"{ws_base.rstrip('/')}/ws/webrtc/{urllib.parse.quote(session_id)}/host?{query}"
 
 
 @router.post("/solicitar-soporte")
@@ -1015,3 +1036,58 @@ def enviar_mensaje_chat_clinica(
             status_code=502,
             detail=f"No se pudo enviar el mensaje a Central NOC: {str(e)}",
         )
+
+
+@router.post("/remoto/autorizar")
+def autorizar_escritorio_remoto_clinica(
+    payload: AutorizarRemotoIn,
+    usuario=Depends(obtener_usuario_actual),
+):
+    identidad = obtener_o_crear_identidad()
+    url_central = resolver_url_central(identidad)
+    nombre_usuario, _ = _extraer_datos_usuario(usuario)
+
+    try:
+        resp = solicitar_central_firmado(
+            "POST",
+            "/api/v1/node/remote/authorize",
+            payload={
+                "server_uuid": identidad["server_uuid"],
+                "codigo_ticket": payload.codigo_ticket.strip(),
+                "autor_nombre": nombre_usuario,
+            },
+            url_base=url_central,
+        )
+        session_id = resp.get("session_id", "")
+        ws_url = _construir_ws_webrtc_firmado(url_central, session_id, identidad["server_uuid"])
+        return {
+            "status": "authorized",
+            "session_id": session_id,
+            "pin": resp.get("pin"),
+            "expira_en_segundos": resp.get("expira_en_segundos", 300),
+            "ice_servers": resp.get("ice_servers", []),
+            "ws_url": ws_url,
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudo autorizar la sesión remota en Central NOC: {str(e)}",
+        )
+
+
+@router.post("/remoto/{session_id}/revocar")
+def revocar_escritorio_remoto_clinica(
+    session_id: str,
+    usuario=Depends(obtener_usuario_actual),
+):
+    identidad = obtener_o_crear_identidad()
+    url_central = resolver_url_central(identidad)
+    try:
+        return solicitar_central_firmado(
+            "POST",
+            f"/api/v1/node/remote/sessions/{urllib.parse.quote(session_id)}/revoke",
+            payload={},
+            url_base=url_central,
+        )
+    except Exception:
+        return {"status": "revoked_local"}

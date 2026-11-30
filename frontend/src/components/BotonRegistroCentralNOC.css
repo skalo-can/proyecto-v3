@@ -420,3 +420,80 @@
   background: #080b10;
   border-top: 1px solid rgba(255, 255, 255, 0.08);
 }
+
+/* =========================================================
+   FASE 3: ASISTENCIA REMOTA WEBRTC & CORTE INMEDIATO
+   ========================================================= */
+.noc-remote-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+}
+
+.noc-pin-display-card {
+  background: #0b0f17;
+  border: 1px solid #fbbf24;
+  border-radius: 10px;
+  padding: 16px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.noc-pin-digits-row {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.noc-pin-digits {
+  font-family: monospace;
+  font-size: 32px;
+  font-weight: 900;
+  letter-spacing: 0.25em;
+  color: #fbbf24;
+  background: #05070b;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+  padding: 6px 16px;
+  border-radius: 8px;
+}
+
+.noc-remote-floating-guard {
+  position: fixed;
+  bottom: 18px;
+  right: 20px;
+  z-index: 99998;
+  background: linear-gradient(135deg, #181116 0%, #090b10 100%);
+  border: 1px solid #ef4444;
+  border-radius: 10px;
+  padding: 10px 14px;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.9);
+}
+
+.noc-live-dot {
+  color: #ef4444;
+  font-size: 14px;
+  animation: nocPulseAlert 1.2s infinite;
+}
+
+.noc-kill-switch-btn {
+  background: linear-gradient(135deg, #ef4444 0%, #b91c1c 100%);
+  color: #ffffff;
+  border: 1px solid #fca5a5;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-size: 11.5px;
+  font-weight: 900;
+  letter-spacing: 0.03em;
+  cursor: pointer;
+}
+
+.noc-kill-switch-btn:hover {
+  filter: brightness(1.1);
+}
