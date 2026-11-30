@@ -1,576 +1,509 @@
-import React, { useState } from "react";
-import { useAuth } from "../AuthContext";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import "./BotonRegistroCentralNOC.css";
+import "./BotonSoporteNOC.css";
 
-export default function BotonRegistroCentralNOC({ onConfigRestored }) {
-  const { user } = useAuth();
+const isLocalhost =
+  window.location.hostname === "localhost" ||
+  window.location.hostname === "127.0.0.1";
+
+const API_BASE = isLocalhost
+  ? "http://192.168.5.21:8000"
+  : import.meta.env.VITE_API_URL || window.API_URL || window.location.origin;
+
+function traducirEstado(estado, isEn) {
+  const mapa = {
+    ABIERTO: isEn ? "OPEN" : "ABIERTO",
+    ASIGNADO: isEn ? "ASSIGNED" : "ASIGNADO",
+    EN_PROCESO: isEn ? "IN PROGRESS" : "EN PROCESO",
+    ESPERANDO_CLINICA: isEn ? "WAITING CLINIC" : "ESPERANDO RESPUESTA",
+    RESUELTO: isEn ? "RESOLVED" : "RESUELTO",
+  };
+  return mapa[estado] || estado;
+}
+
+export default function BotonSoporteNOC() {
   const { i18n } = useTranslation();
-  const isEn = i18n.language?.startsWith("en");
-
-  const rolActual = String(user?.rol || "").toLowerCase().trim();
-  if (rolActual !== "superadmin") return null;
+  const isEn = (i18n.language || localStorage.getItem("i18nextLng") || "es")
+    .toLowerCase()
+    .startsWith("en");
 
   const [abierto, setAbierto] = useState(false);
-  const [tab, setTab] = useState("registro");
-  const [cargando, setCargando] = useState(false);
+  const [vista, setVista] = useState("nuevo"); // "nuevo" | "chat"
+  const [modulo, setModulo] = useState("VISOR_MPR3D");
+  const [prioridad, setPrioridad] = useState("ALTA");
+  const [descripcion, setDescripcion] = useState("");
   const [enviando, setEnviando] = useState(false);
-  const [inventario, setInventario] = useState(null);
-  const [estadoCapsula, setEstadoCapsula] = useState(null);
-  const [uuidActual, setUuidActual] = useState("");
-  const [uuidRecuperar, setUuidRecuperar] = useState("");
-  const [importarDbEnRestore, setImportarDbEnRestore] = useState(false);
   const [resultado, setResultado] = useState(null);
-  const [errorMsg, setErrorMsg] = useState("");
 
-  const [form, setForm] = useState({
-    cliente_nombre: "",
-    ciudad: "",
-    pais: "",
-    contacto_sitio: "",
-    central_noc_url: "",
-    regenerar_uuid: false,
+  // Bandeja de tickets y chat en vivo
+  const [tickets, setTickets] = useState([]);
+  const [cargandoTickets, setCargandoTickets] = useState(false);
+  const [ticketActivo, setTicketActivo] = useState(null);
+  const [detalleChat, setDetalleChat] = useState({
+    estado: "",
+    tecnico_asignado: "",
+    mensajes: [],
   });
+  const [nuevoMensajeChat, setNuevoMensajeChat] = useState("");
+  const [enviandoChat, setEnviandoChat] = useState(false);
+  const [errorChat, setErrorChat] = useState("");
+  const chatEndRef = useRef(null);
 
-  const apiBase = window.location.origin.includes(":5173")
-    ? "http://192.168.5.21:8000"
-    : window.location.origin;
+  const getToken = () => {
+    const rawToken =
+      localStorage.getItem("access_token") || localStorage.getItem("token") || "";
+    return rawToken.replace(/['"]+/g, "").trim();
+  };
 
-  const cargarEstadoNodo = async () => {
-    setCargando(true);
+  const recolectarDiagnosticoCliente = () => {
+    let gpuInfo = "N/A";
     try {
-      const token = user?.token || localStorage.getItem("token") || "";
-      const res = await fetch(`${apiBase}/api/noc/config-nodo`, {
-        headers: { Authorization: `Bearer ${token}` },
+      const canvas = document.createElement("canvas");
+      const gl = canvas.getContext("webgl2");
+      if (gl) {
+        const max3d = gl.getParameter(gl.MAX_3D_TEXTURE_SIZE);
+        const renderer = gl.getParameter(gl.RENDERER);
+        gpuInfo = `WebGL2 OK | MAX_3D_TEX=${max3d} | ${renderer}`;
+        gl.getExtension("WEBGL_lose_context")?.loseContext();
+      } else {
+        gpuInfo = "WebGL2 DISABLED";
+      }
+    } catch (e) {}
+
+    return {
+      url: window.location.href,
+      idioma: isEn ? "en" : "es",
+      userAgent: navigator.userAgent,
+      resolucion: `${window.innerWidth}x${window.innerHeight}`,
+      sharedArrayBuffer: typeof SharedArrayBuffer !== "undefined",
+      gpu: gpuInfo,
+    };
+  };
+
+  const cargarTickets = async (seleccionarCodigo = null) => {
+    setCargandoTickets(true);
+    setErrorChat("");
+    try {
+      const res = await fetch(`${API_BASE}/api/noc/mis-tickets`, {
+        headers: { Authorization: `Bearer ${getToken()}` },
       });
       const data = await res.json();
-      if (!res.ok)
-        throw new Error(
-          data.detail || (isEn ? "Error reading local inventory" : "Error leyendo inventario local")
-        );
+      if (!res.ok) throw new Error(data.detail || "Error cargando tickets");
+      const lista = data.tickets || [];
+      setTickets(lista);
 
-      setUuidActual(data.identidad?.server_uuid || "");
-      setInventario(data.inventario_detectado || null);
-      setEstadoCapsula(data.estado_capsula || null);
-      setForm({
-        cliente_nombre: data.identidad?.cliente_nombre || "",
-        ciudad: data.identidad?.ciudad || "",
-        pais: data.identidad?.pais || "",
-        contacto_sitio: data.identidad?.contacto_sitio || "",
-        central_noc_url: data.identidad?.central_noc_url || "",
-        regenerar_uuid: false,
-      });
+      if (seleccionarCodigo) {
+        setTicketActivo(seleccionarCodigo);
+      } else if (!ticketActivo && lista.length > 0) {
+        setTicketActivo(lista[0].codigo_ticket);
+      }
     } catch (err) {
-      setErrorMsg(err.message);
+      setErrorChat(err.message);
     } finally {
-      setCargando(false);
+      setCargandoTickets(false);
     }
   };
 
-  const abrirModal = async () => {
-    setAbierto(true);
-    setResultado(null);
-    setErrorMsg("");
-    await cargarEstadoNodo();
+  const cargarHiloChat = async (codigo) => {
+    if (!codigo) return;
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/noc/mis-tickets/${encodeURIComponent(codigo)}/mensajes`,
+        {
+          headers: { Authorization: `Bearer ${getToken()}` },
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) return;
+      setDetalleChat({
+        estado: data.estado || "",
+        tecnico_asignado: data.tecnico_asignado || "",
+        mensajes: data.mensajes || [],
+      });
+    } catch (e) {}
   };
 
-  const handleSincronizar = async (e) => {
+  useEffect(() => {
+    if (!abierto) return;
+    cargarTickets();
+  }, [abierto]);
+
+  useEffect(() => {
+    if (!abierto || vista !== "chat" || !ticketActivo) return;
+    cargarHiloChat(ticketActivo);
+    const timer = setInterval(() => {
+      cargarHiloChat(ticketActivo);
+    }, 5000);
+    return () => clearInterval(timer);
+  }, [abierto, vista, ticketActivo]);
+
+  useEffect(() => {
+    if (chatEndRef.current) {
+      chatEndRef.current.scrollIntoView({ behavior: "smooth" });
+    }
+  }, [detalleChat.mensajes.length]);
+
+  const enviarLlamada = async (e) => {
     e.preventDefault();
+    if (!descripcion.trim()) return;
+
     setEnviando(true);
     setResultado(null);
-    setErrorMsg("");
 
     try {
-      const token = user?.token || localStorage.getItem("token") || "";
-      const res = await fetch(`${apiBase}/api/noc/registrar-inventario`, {
+      const res = await fetch(`${API_BASE}/api/noc/solicitar-soporte`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
-        },
-        body: JSON.stringify(form),
-      });
-      const data = await res.json();
-      if (!res.ok)
-        throw new Error(
-          data.detail || (isEn ? "Could not register server" : "No se pudo registrar el servidor")
-        );
-
-      setUuidActual(data.server_uuid || uuidActual);
-      setInventario(data.inventario_enviado || inventario);
-      setForm((prev) => ({ ...prev, regenerar_uuid: false }));
-      setResultado(
-        isEn
-          ? `Server registered, inventoried, and backed up to NAS (UUID: ${data.server_uuid}).`
-          : data.mensaje
-      );
-      await cargarEstadoNodo();
-    } catch (err) {
-      setErrorMsg(err.message);
-    } finally {
-      setEnviando(false);
-    }
-  };
-
-  const handleGenerarCapsula = async () => {
-    setEnviando(true);
-    setResultado(null);
-    setErrorMsg("");
-    try {
-      const token = user?.token || localStorage.getItem("token") || "";
-      const res = await fetch(`${apiBase}/api/noc/generar-capsula`, {
-        method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (!res.ok)
-        throw new Error(
-          data.detail || (isEn ? "Error generating capsule" : "Error generando cápsula")
-        );
-      setResultado(
-        isEn
-          ? `Full migration capsule generated on NAS (${data.db_snapshot_kb} KB).`
-          : data.mensaje
-      );
-      await cargarEstadoNodo();
-    } catch (err) {
-      setErrorMsg(err.message);
-    } finally {
-      setEnviando(false);
-    }
-  };
-
-  const handleRestaurar = async (origen) => {
-    setEnviando(true);
-    setResultado(null);
-    setErrorMsg("");
-    try {
-      const token = user?.token || localStorage.getItem("token") || "";
-      const res = await fetch(`${apiBase}/api/noc/restaurar-capsula`, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${token}`,
+          Authorization: `Bearer ${getToken()}`,
         },
         body: JSON.stringify({
-          origen,
-          incluir_base_datos: origen === "nas" ? importarDbEnRestore : false,
-          server_uuid_objetivo: uuidRecuperar.trim() || uuidActual,
+          modulo,
+          prioridad,
+          descripcion,
+          diagnostico_cliente: recolectarDiagnosticoCliente(),
         }),
       });
+
       const data = await res.json();
-      if (!res.ok)
-        throw new Error(
-          data.detail || (isEn ? "Error restoring configuration" : "Error restaurando configuración")
-        );
-      setResultado(
-        isEn
-          ? `Configuration successfully restored from ${origen === "nas" ? "External NAS" : "Central NOC"}.`
-          : data.mensaje
-      );
-      if (typeof onConfigRestored === "function") onConfigRestored();
-      await cargarEstadoNodo();
+      if (!res.ok) throw new Error(data.detail || "Error enviando solicitud");
+
+      setResultado({ ok: true, codigo: data.codigo_ticket });
+      setDescripcion("");
+      await cargarTickets(data.codigo_ticket);
+      setVista("chat");
     } catch (err) {
-      setErrorMsg(err.message);
+      setResultado({ ok: false, error: err.message });
     } finally {
       setEnviando(false);
     }
   };
+
+  const enviarRespuestaChat = async (e) => {
+    e.preventDefault();
+    if (!nuevoMensajeChat.trim() || !ticketActivo) return;
+    setEnviandoChat(true);
+    setErrorChat("");
+    try {
+      const res = await fetch(
+        `${API_BASE}/api/noc/mis-tickets/${encodeURIComponent(ticketActivo)}/mensajes`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${getToken()}`,
+          },
+          body: JSON.stringify({ mensaje: nuevoMensajeChat.trim() }),
+        }
+      );
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Error enviando mensaje");
+      setNuevoMensajeChat("");
+      await cargarHiloChat(ticketActivo);
+    } catch (err) {
+      setErrorChat(err.message);
+    } finally {
+      setEnviandoChat(false);
+    }
+  };
+
+  const ticketsActivosCount = tickets.filter((t) => t.estado !== "RESUELTO").length;
 
   return (
     <>
       <button
         type="button"
-        className="noc-reg-trigger-btn"
-        onClick={abrirModal}
+        onClick={() => {
+          setResultado(null);
+          setErrorChat("");
+          setAbierto(true);
+        }}
+        className="noc-support-trigger"
+        title={isEn ? "Call MI_PACS Remote Help Desk" : "Llamar a Mesa de Ayuda MI_PACS"}
       >
-        <span>🛰️</span>
-        <span>{isEn ? "NOC Registry & Lifecycle" : "Registro NOC y Ciclo de Vida"}</span>
+        <span>🎧</span>
+        <span>{isEn ? "Help Desk" : "Mesa de Ayuda"}</span>
       </button>
 
       {abierto && (
-        <div className="noc-reg-backdrop" onClick={() => setAbierto(false)}>
-          <div className="noc-reg-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="noc-reg-header">
-              <h3>
-                🛰️{" "}
-                {isEn
-                  ? "MI_PACS Central — Inventory & Server Lifecycle"
-                  : "MI_PACS Central — Inventario y Ciclo de Vida"}
-              </h3>
+        <div className="noc-support-backdrop" onClick={() => setAbierto(false)}>
+          <div
+            className={`noc-support-modal ${vista === "chat" ? "noc-support-modal-wide" : ""}`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="noc-support-header">
+              <span className="noc-support-title">
+                🛰️ {isEn ? "MI_PACS Central — Remote Help Desk" : "Central MI_PACS — Soporte Remoto"}
+              </span>
               <button
                 type="button"
-                className="noc-reg-close"
                 onClick={() => setAbierto(false)}
+                className="noc-support-close"
               >
                 ✕
               </button>
             </div>
 
-            <div
-              style={{
-                display: "flex",
-                gap: "8px",
-                padding: "10px 20px",
-                background: "#090c12",
-                borderBottom: "1px solid rgba(255,255,255,0.08)",
-              }}
-            >
+            {/* PESTAÑAS DE NAVEGACIÓN */}
+            <div className="noc-support-tabs">
               <button
                 type="button"
-                onClick={() => {
-                  setTab("registro");
-                  setResultado(null);
-                  setErrorMsg("");
-                }}
-                className={tab === "registro" ? "noc-reg-btn-submit" : "noc-reg-btn-cancel"}
+                onClick={() => setVista("nuevo")}
+                className={`noc-support-tab ${vista === "nuevo" ? "active" : ""}`}
               >
-                {isEn ? "1. Global Registration & Inventory" : "1. Registro e Inventario Global"}
+                ➕ {isEn ? "New Support Call" : "Nueva Llamada"}
               </button>
               <button
                 type="button"
                 onClick={() => {
-                  setTab("capsula");
-                  setResultado(null);
-                  setErrorMsg("");
+                  setVista("chat");
+                  cargarTickets();
                 }}
-                className={tab === "capsula" ? "noc-reg-btn-submit" : "noc-reg-btn-cancel"}
+                className={`noc-support-tab ${vista === "chat" ? "active" : ""}`}
               >
-                {isEn ? "2. 5-Year Handover & Recovery Capsule" : "2. Cápsula 5 Años y Recuperación"}
+                💬 {isEn ? "My Tickets & Live Chat" : "Mis Tickets y Chat en Vivo"} (
+                {ticketsActivosCount})
               </button>
             </div>
 
-            <div className="noc-reg-body">
-              {cargando ? (
-                <div style={{ color: "#fbbf24", fontSize: "13px" }}>
-                  {isEn
-                    ? "Scanning server hardware, NAS, DICOM, and database..."
-                    : "Escaneando hardware, NAS, motor DICOM y base de datos..."}
-                </div>
-              ) : tab === "registro" ? (
-                <form
-                  onSubmit={handleSincronizar}
-                  style={{ display: "flex", flexDirection: "column", gap: "13px" }}
-                >
-                  <div className="noc-reg-grid-form">
-                    <div className="noc-reg-field full">
-                      <label>
-                        {isEn
-                          ? "Hospital / Clinic Name"
-                          : "Nombre de la Institución / Clínica"}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={form.cliente_nombre}
-                        onChange={(e) =>
-                          setForm({ ...form, cliente_nombre: e.target.value })
-                        }
-                      />
-                    </div>
-
-                    <div className="noc-reg-field">
-                      <label>
-                        {isEn
-                          ? "City (blank = IP auto-detect)"
-                          : "Ciudad (vacío = autodetección IP)"}
-                      </label>
-                      <input
-                        type="text"
-                        value={form.ciudad}
-                        onChange={(e) => setForm({ ...form, ciudad: e.target.value })}
-                        placeholder="Auto"
-                      />
-                    </div>
-
-                    <div className="noc-reg-field">
-                      <label>
-                        {isEn
-                          ? "Country (blank = IP auto-detect)"
-                          : "País (vacío = autodetección IP)"}
-                      </label>
-                      <input
-                        type="text"
-                        value={form.pais}
-                        onChange={(e) => setForm({ ...form, pais: e.target.value })}
-                        placeholder="Auto"
-                      />
-                    </div>
-
-                    <div className="noc-reg-field">
-                      <label>
-                        {isEn ? "On-Site IT Contact" : "Contacto Técnico / Admin en Sitio"}
-                      </label>
-                      <input
-                        type="text"
-                        value={form.contacto_sitio}
-                        onChange={(e) =>
-                          setForm({ ...form, contacto_sitio: e.target.value })
-                        }
-                      />
-                    </div>
-
-                    <div className="noc-reg-field">
-                      <label>
-                        {isEn
-                          ? "Central NOC Endpoint URL"
-                          : "URL de Central de Monitoreo NOC"}
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        value={form.central_noc_url}
-                        onChange={(e) =>
-                          setForm({ ...form, central_noc_url: e.target.value })
-                        }
-                      />
-                    </div>
+            {vista === "nuevo" ? (
+              <form onSubmit={enviarLlamada} className="noc-support-form">
+                <div className="noc-support-grid">
+                  <div>
+                    <label className="noc-support-label">
+                      {isEn ? "Affected Module" : "Módulo Afectado"}
+                    </label>
+                    <select
+                      value={modulo}
+                      onChange={(e) => setModulo(e.target.value)}
+                      className="noc-support-input"
+                    >
+                      <option value="VISOR_MPR3D">Visor MPR 3D / 2D</option>
+                      <option value="DICOM_SCP">Recepción Modalidades (DICOM)</option>
+                      <option value="RIS_AGENDA">RIS / Agenda / Informes</option>
+                      <option value="NAS_BACKUP">Almacenamiento NAS / Respaldos</option>
+                      <option value="RED_TUNEL">Conectividad / Acceso Remoto</option>
+                    </select>
                   </div>
 
-                  {inventario && (
-                    <div className="noc-reg-inv-box">
-                      <div className="noc-reg-inv-title">
-                        📋{" "}
-                        {isEn
-                          ? `Detected Inventory (UUID: ${uuidActual})`
-                          : `Inventario Detectado (UUID: ${uuidActual})`}
-                      </div>
-                      <div className="noc-reg-inv-list">
-                        <span>
-                          Hostname: <b>{inventario.hostname}</b>
-                        </span>
-                        <span>
-                          OS: <b>{inventario.so_info}</b>
-                        </span>
-                        <span>
-                          CPU:{" "}
-                          <b>
-                            {inventario.nucleos_cpu} cores ({inventario.cpu_pct}%)
-                          </b>
-                        </span>
-                        <span>
-                          RAM:{" "}
-                          <b>
-                            {inventario.ram_total_gb} GB ({inventario.ram_pct}%)
-                          </b>
-                        </span>
-                        <span>
-                          NAS:{" "}
-                          <b>
-                            {inventario.disco_nas_libre_gb} /{" "}
-                            {inventario.disco_nas_total_gb} GB
-                          </b>
-                        </span>
-                        <span>
-                          DICOM:{" "}
-                          <b>
-                            {inventario.ae_title_dicom} :{inventario.puerto_dicom} (
-                            {inventario.dicom_activo ? "ONLINE" : "DOWN"})
-                          </b>
-                        </span>
-                        <span>
-                          {isEn ? "Historical Studies:" : "Estudios Históricos:"}{" "}
-                          <b>{inventario.total_estudios_historico}</b>
-                        </span>
-                        <span>
-                          {isEn ? "Historical Patients:" : "Pacientes Históricos:"}{" "}
-                          <b>{inventario.total_pacientes_historico}</b>
-                        </span>
-                      </div>
+                  <div>
+                    <label className="noc-support-label">
+                      {isEn ? "Urgency" : "Prioridad"}
+                    </label>
+                    <select
+                      value={prioridad}
+                      onChange={(e) => setPrioridad(e.target.value)}
+                      className="noc-support-input"
+                    >
+                      <option value="MEDIA">{isEn ? "Medium" : "Media"}</option>
+                      <option value="ALTA">{isEn ? "High" : "Alta"}</option>
+                      <option value="CRITICA">{isEn ? "Critical (Emergency)" : "Crítica (Urgencia)"}</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="noc-support-label">
+                    {isEn ? "Describe the issue:" : "Describe la falla o solicitud:"}
+                  </label>
+                  <textarea
+                    required
+                    value={descripcion}
+                    onChange={(e) => setDescripcion(e.target.value)}
+                    placeholder={
+                      isEn
+                        ? "E.g., Chest CT volume takes too long to open in 3D..."
+                        : "Ej. El estudio de tórax no carga en reconstrucción 3D..."
+                    }
+                    className="noc-support-input noc-support-textarea"
+                  />
+                </div>
+
+                <div className="noc-support-note">
+                  🛡️{" "}
+                  {isEn
+                    ? "System telemetry, NAS status, and WebGL diagnostics will be attached automatically."
+                    : "Se adjuntará automáticamente el diagnóstico técnico del servidor, estado del NAS y GPU."}
+                </div>
+
+                {resultado?.ok && (
+                  <div className="noc-support-success">
+                    ✅ {isEn ? "Ticket registered at Central NOC:" : "Ticket registrado en la Central NOC:"}{" "}
+                    <strong>{resultado.codigo}</strong>
+                  </div>
+                )}
+
+                {resultado && !resultado.ok && (
+                  <div className="noc-support-error">⚠️ {resultado.error}</div>
+                )}
+
+                <div className="noc-support-actions">
+                  <button
+                    type="button"
+                    onClick={() => setAbierto(false)}
+                    className="noc-support-btn-cancel"
+                  >
+                    {isEn ? "Close" : "Cerrar"}
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={enviando}
+                    className="noc-support-btn-send"
+                  >
+                    {enviando
+                      ? isEn
+                        ? "Sending..."
+                        : "Enviando..."
+                      : isEn
+                        ? "Send Help Request"
+                        : "Enviar Llamada a Central"}
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="noc-chat-workspace">
+                {/* LISTA IZQUIERDA DE TICKETS */}
+                <div className="noc-ticket-sidebar">
+                  <div className="noc-ticket-sidebar-top">
+                    <span>{isEn ? "Clinic Tickets" : "Tickets de la Sede"}</span>
+                    <button
+                      type="button"
+                      onClick={() => cargarTickets(ticketActivo)}
+                      className="noc-mini-refresh"
+                      title={isEn ? "Refresh" : "Actualizar"}
+                    >
+                      ↻
+                    </button>
+                  </div>
+
+                  {cargandoTickets && tickets.length === 0 ? (
+                    <div className="noc-chat-placeholder">
+                      {isEn ? "Loading..." : "Cargando..."}
+                    </div>
+                  ) : tickets.length === 0 ? (
+                    <div className="noc-chat-placeholder">
+                      {isEn ? "No tickets registered yet." : "Aún no hay tickets registrados."}
+                    </div>
+                  ) : (
+                    <div className="noc-ticket-items">
+                      {tickets.map((tk) => (
+                        <button
+                          key={tk.codigo_ticket}
+                          type="button"
+                          onClick={() => setTicketActivo(tk.codigo_ticket)}
+                          className={`noc-ticket-item-btn ${
+                            ticketActivo === tk.codigo_ticket ? "selected" : ""
+                          }`}
+                        >
+                          <div className="noc-ticket-item-row">
+                            <strong>{tk.codigo_ticket}</strong>
+                            <span className={`noc-st-badge st-${tk.estado}`}>
+                              {traducirEstado(tk.estado, isEn)}
+                            </span>
+                          </div>
+                          <div className="noc-ticket-item-desc">{tk.descripcion}</div>
+                          <div className="noc-ticket-item-tech">
+                            👷 {tk.tecnico_asignado || (isEn ? "Awaiting engineer" : "En espera de técnico")}
+                          </div>
+                        </button>
+                      ))}
                     </div>
                   )}
-
-                  <label className="noc-reg-checkbox-row">
-                    <input
-                      type="checkbox"
-                      checked={form.regenerar_uuid}
-                      onChange={(e) =>
-                        setForm({ ...form, regenerar_uuid: e.target.checked })
-                      }
-                    />
-                    <span>
-                      {isEn
-                        ? "Generate brand-new Server UUID (ONLY if cloned from another hospital)"
-                        : "Generar nuevo UUID único (SOLO si este disco fue clonado de otro hospital)"}
-                    </span>
-                  </label>
-
-                  {resultado && <div className="noc-reg-alert-ok">✅ {resultado}</div>}
-                  {errorMsg && <div className="noc-reg-alert-err">⚠️ {errorMsg}</div>}
-
-                  <div
-                    className="noc-reg-footer"
-                    style={{
-                      padding: "8px 0 0",
-                      borderTop: "none",
-                      background: "transparent",
-                    }}
-                  >
-                    <button
-                      type="button"
-                      className="noc-reg-btn-cancel"
-                      onClick={() => setAbierto(false)}
-                    >
-                      {isEn ? "Close" : "Cerrar"}
-                    </button>
-                    <button
-                      type="submit"
-                      className="noc-reg-btn-submit"
-                      disabled={enviando}
-                    >
-                      {enviando
-                        ? isEn
-                          ? "Syncing..."
-                          : "Sincronizando..."
-                        : isEn
-                          ? "🛰️ Register & Sync Inventory"
-                          : "🛰️ Registrar e Inventariar Ahora"}
-                    </button>
-                  </div>
-                </form>
-              ) : (
-                <div style={{ display: "flex", flexDirection: "column", gap: "14px" }}>
-                  <div className="noc-reg-inv-box">
-                    <div className="noc-reg-inv-title">
-                      📦{" "}
-                      {isEn
-                        ? "NAS External Recovery Capsule Status"
-                        : "Estado de Cápsula en Disco NAS Externo"}
-                    </div>
-                    <div style={{ fontSize: "12.5px", color: "#e2e8f0", lineHeight: 1.6 }}>
-                      <div>
-                        {isEn ? "Protected path:" : "Ruta protegida:"}{" "}
-                        <b>{estadoCapsula?.ruta || "/mnt/nas_externo/_mipacs_sys_recovery"}</b>
-                      </div>
-                      <div>
-                        {isEn ? "Identity & Settings:" : "Identidad y Configuración:"}{" "}
-                        <b>
-                          {estadoCapsula?.existe_identidad
-                            ? isEn
-                              ? `✅ Backed up (UUID: ${estadoCapsula?.uuid_en_nas})`
-                              : `✅ Respaldada (UUID: ${estadoCapsula?.uuid_en_nas})`
-                            : isEn
-                              ? "⚠️ Pending"
-                              : "⚠️ Pendiente"}
-                        </b>
-                      </div>
-                      <div>
-                        {isEn ? "Database Snapshot:" : "Snapshot Base de Datos:"}{" "}
-                        <b>
-                          {estadoCapsula?.existe_db
-                            ? isEn
-                              ? `✅ Available (${estadoCapsula?.db_kb} KB)`
-                              : `✅ Disponible (${estadoCapsula?.db_kb} KB)`
-                            : isEn
-                              ? "⚠️ Pending"
-                              : "⚠️ Pendiente"}
-                        </b>
-                      </div>
-                      <div>
-                        {isEn ? "Last updated:" : "Última actualización:"}{" "}
-                        <b>
-                          {estadoCapsula?.fecha_capsula ||
-                            (isEn ? "Not generated yet" : "Sin generar")}
-                        </b>
-                      </div>
-                    </div>
-                  </div>
-
-                  <div
-                    className="noc-reg-inv-box"
-                    style={{ borderColor: "rgba(251,191,36,0.35)" }}
-                  >
-                    <div className="noc-reg-inv-title">
-                      1️⃣{" "}
-                      {isEn
-                        ? "Step before Hardware Replacement (Old Server)"
-                        : "Paso previo a Cambio de Servidor (Equipo Saliente)"}
-                    </div>
-                    <p style={{ fontSize: "12px", color: "#94a3b8", margin: "0 0 10px" }}>
-                      {isEn
-                        ? "Exports UUID, institutional settings, and full PostgreSQL database snapshot to NAS without touching daily 1:00 AM modality folders."
-                        : "Exporta UUID, configuración institucional y base de datos PostgreSQL al NAS sin tocar tus carpetas diarias de la 1:00 AM."}
-                    </p>
-                    <button
-                      type="button"
-                      className="noc-reg-btn-submit"
-                      onClick={handleGenerarCapsula}
-                      disabled={enviando}
-                    >
-                      {enviando
-                        ? isEn
-                          ? "Processing..."
-                          : "Procesando..."
-                        : isEn
-                          ? "📦 Generate Full Capsule Now"
-                          : "📦 Generar Cápsula Completa Ahora"}
-                    </button>
-                  </div>
-
-                  <div className="noc-reg-inv-box">
-                    <div className="noc-reg-inv-title">
-                      2️⃣{" "}
-                      {isEn
-                        ? "Restore Configuration or Migrate to New Hardware"
-                        : "Restaurar Configuración o Migrar a Servidor Nuevo"}
-                    </div>
-                    <label
-                      className="noc-reg-checkbox-row"
-                      style={{ marginBottom: "10px" }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={importarDbEnRestore}
-                        onChange={(e) => setImportarDbEnRestore(e.target.checked)}
-                      />
-                      <span>
-                        {isEn
-                          ? "Also import PostgreSQL database records from NAS (check ONLY on brand-new replacement server)"
-                          : "Importar también registros de base de datos PostgreSQL desde NAS (marcar SOLO en servidor nuevo de reemplazo)"}
-                      </span>
-                    </label>
-                    <div style={{ display: "flex", gap: "10px", flexWrap: "wrap" }}>
-                      <button
-                        type="button"
-                        className="noc-reg-btn-submit"
-                        onClick={() => handleRestaurar("nas")}
-                        disabled={enviando}
-                      >
-                        {isEn
-                          ? "♻️ Restore from External NAS"
-                          : "♻️ Restaurar desde NAS Externo"}
-                      </button>
-                      <button
-                        type="button"
-                        className="noc-reg-btn-cancel"
-                        onClick={() => handleRestaurar("central")}
-                        disabled={enviando}
-                      >
-                        {isEn
-                          ? "☁️ Recover Config from Central NOC"
-                          : "☁️ Recuperar Config desde Central NOC"}
-                      </button>
-                    </div>
-                    <div className="noc-reg-field" style={{ marginTop: "10px" }}>
-                      <label>
-                        {isEn
-                          ? "Historical UUID to recover from Central (optional if public IP matches):"
-                          : "UUID histórico a recuperar desde Central (opcional si coincide la IP pública):"}
-                      </label>
-                      <input
-                        type="text"
-                        value={uuidRecuperar}
-                        onChange={(e) => setUuidRecuperar(e.target.value)}
-                        placeholder={uuidActual}
-                      />
-                    </div>
-                  </div>
-
-                  {resultado && <div className="noc-reg-alert-ok">✅ {resultado}</div>}
-                  {errorMsg && <div className="noc-reg-alert-err">⚠️ {errorMsg}</div>}
                 </div>
-              )}
-            </div>
+
+                {/* HILO DE CONVERSACIÓN DERECHO */}
+                <div className="noc-chat-thread-box">
+                  {!ticketActivo ? (
+                    <div className="noc-chat-placeholder">
+                      {isEn
+                        ? "Select a ticket on the left to view live messages."
+                        : "Selecciona un ticket a la izquierda para ver los mensajes."}
+                    </div>
+                  ) : (
+                    <>
+                      <div className="noc-chat-thread-header">
+                        <div>
+                          <strong style={{ color: "#fbbf24" }}>{ticketActivo}</strong>
+                          <span style={{ marginLeft: "8px", fontSize: "11.5px", color: "#cbd5e1" }}>
+                            👷{" "}
+                            {detalleChat.tecnico_asignado ||
+                              (isEn ? "NOC Support Team" : "Equipo de Soporte NOC")}
+                          </span>
+                        </div>
+                        {detalleChat.estado && (
+                          <span className={`noc-st-badge st-${detalleChat.estado}`}>
+                            {traducirEstado(detalleChat.estado, isEn)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="noc-chat-feed">
+                        {detalleChat.mensajes.length === 0 ? (
+                          <div className="noc-chat-placeholder">
+                            {isEn
+                              ? "No messages in this thread yet. Write below to contact NOC."
+                              : "Aún no hay mensajes en este hilo. Escribe abajo para comunicarte con el NOC."}
+                          </div>
+                        ) : (
+                          detalleChat.mensajes.map((m) => {
+                            const esSoporteNoc = m.origen === "CENTRAL_NOC";
+                            return (
+                              <div
+                                key={m.id}
+                                className={`noc-msg-bubble ${
+                                  esSoporteNoc ? "from-noc" : "from-clinic"
+                                }`}
+                              >
+                                <div className="noc-msg-header">
+                                  <strong>
+                                    {esSoporteNoc ? "🛰️ " : "🏥 "}
+                                    {m.autor_nombre}
+                                  </strong>
+                                  <span>
+                                    {m.creado_en
+                                      ? new Date(m.creado_en).toLocaleTimeString()
+                                      : ""}
+                                  </span>
+                                </div>
+                                <div className="noc-msg-body">{m.mensaje}</div>
+                              </div>
+                            );
+                          })
+                        )}
+                        <div ref={chatEndRef} />
+                      </div>
+
+                      {errorChat && (
+                        <div className="noc-support-error" style={{ margin: "0 10px 8px" }}>
+                          ⚠️ {errorChat}
+                        </div>
+                      )}
+
+                      <form onSubmit={enviarRespuestaChat} className="noc-chat-compose">
+                        <input
+                          type="text"
+                          value={nuevoMensajeChat}
+                          onChange={(e) => setNuevoMensajeChat(e.target.value)}
+                          placeholder={
+                            isEn
+                              ? "Reply to NOC engineer..."
+                              : "Responder al ingeniero de soporte..."
+                          }
+                          className="noc-support-input"
+                        />
+                        <button
+                          type="submit"
+                          disabled={enviandoChat || !nuevoMensajeChat.trim()}
+                          className="noc-support-btn-send"
+                        >
+                          {isEn ? "Send" : "Enviar"}
+                        </button>
+                      </form>
+                    </>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

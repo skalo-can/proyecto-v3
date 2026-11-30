@@ -1,1 +1,10 @@
-{"dias_maduracion": 30, "modalidades": ["CT", "DX", "CR"], "nas_ruta": "/mnt/nas_externo", "copia_internacional": true}
+{
+    "dias_maduracion": 30,
+    "modalidades": [
+        "CT",
+        "DX",
+        "CR"
+    ],
+    "nas_ruta": "/mnt/nas_externo",
+    "copia_internacional": true
+}

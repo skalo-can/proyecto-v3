@@ -8,6 +8,7 @@ import shutil
 import socket
 import threading
 import time
+import urllib.parse
 import urllib.request
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -101,7 +102,7 @@ def obtener_o_crear_identidad() -> dict:
             if capsula.get("identidad", {}).get("server_uuid"):
                 identidad_recuperada = capsula["identidad"]
                 guardar_identidad(identidad_recuperada)
-                print(f"♻️ [NOC] Identidad recuperada automáticamente desde NAS: {identidad_recuperada['server_uuid']}")
+                print(f"[NOC] Identidad recuperada automáticamente desde NAS: {identidad_recuperada['server_uuid']}")
                 return identidad_recuperada
         except Exception as e:
             print(f"[NOC] No se pudo leer cápsula NAS en arranque: {e}")
@@ -129,25 +130,46 @@ def resolver_url_central(identidad: Optional[dict] = None) -> str:
     return CENTRAL_NOC_URL
 
 
-def enviar_paquete_firmado(endpoint: str, payload: dict, url_base: Optional[str] = None) -> dict:
+def solicitar_central_firmado(
+    method: str,
+    endpoint: str,
+    payload: Optional[dict] = None,
+    query_params: Optional[dict] = None,
+    url_base: Optional[str] = None,
+) -> Any:
     destino = (url_base or resolver_url_central()).rstrip("/")
-    raw_body = json.dumps(payload, ensure_ascii=False, default=_json_serializador).encode("utf-8")
+    url = f"{destino}{endpoint}"
+    if query_params:
+        url = f"{url}?{urllib.parse.urlencode(query_params)}"
+
+    if payload is not None:
+        raw_body = json.dumps(payload, ensure_ascii=False, default=_json_serializador).encode("utf-8")
+    else:
+        raw_body = b""
+
     timestamp = str(int(time.time()))
     mensaje = f"{timestamp}.".encode("utf-8") + raw_body
     firma = hmac.new(CENTRAL_HMAC_SECRET, mensaje, hashlib.sha256).hexdigest()
 
+    headers = {
+        "X-Mipacs-Timestamp": timestamp,
+        "X-Mipacs-Signature": firma,
+    }
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+
     req = urllib.request.Request(
-        f"{destino}{endpoint}",
-        data=raw_body,
-        method="POST",
-        headers={
-            "Content-Type": "application/json",
-            "X-Mipacs-Timestamp": timestamp,
-            "X-Mipacs-Signature": firma,
-        },
+        url,
+        data=raw_body if method.upper() != "GET" else None,
+        method=method.upper(),
+        headers=headers,
     )
     with urllib.request.urlopen(req, timeout=12) as resp:
         return json.loads(resp.read().decode("utf-8"))
+
+
+def enviar_paquete_firmado(endpoint: str, payload: dict, url_base: Optional[str] = None) -> dict:
+    return solicitar_central_firmado("POST", endpoint, payload=payload, url_base=url_base)
 
 
 # =========================================================
@@ -426,7 +448,7 @@ def auto_restaurar_config_en_arranque():
             capsula.get("configuracion_operativa", {}),
             recargar_servicios=False,
         )
-        print("✅ [NOC] Configuración institucional, DICOM e identidad restauradas automáticamente desde NAS.")
+        print("[NOC] Configuración institucional, DICOM e identidad restauradas automáticamente desde NAS.")
     except Exception as e:
         print(f"[NOC] Error en auto-restauración de arranque: {e}")
 
@@ -638,7 +660,7 @@ def _ciclo_telemetria_background():
             if ahora_local.hour == 1 and ahora_local.minute >= 45 and _ultimo_dia_capsula_auto != hoy_str:
                 generar_capsula_migracion(incluir_base_datos=True)
                 _ultimo_dia_capsula_auto = hoy_str
-                print(f"📦 [NOC] Cápsula nocturna de sistema generada exitosamente ({hoy_str} 01:45).")
+                print(f"[NOC] Cápsula nocturna de sistema generada exitosamente ({hoy_str} 01:45).")
         except Exception:
             registrado = False
 
@@ -848,13 +870,27 @@ def endpoint_restaurar_capsula(
 
 
 # =========================================================
-# ENDPOINT PARA EL BOTÓN DE SOPORTE EN EL FRONTEND MI_PACS
+# ENDPOINTS DE MESA DE AYUDA Y CHAT BIDIRECCIONAL EN VIVO
 # =========================================================
 class SolicitudSoporteIn(BaseModel):
     modulo: str = "VISOR_MPR3D"
     prioridad: str = "ALTA"
     descripcion: str
     diagnostico_cliente: Optional[Dict[str, Any]] = {}
+
+
+class MensajeChatHospitalIn(BaseModel):
+    mensaje: str
+
+
+def _extraer_datos_usuario(usuario: Any) -> tuple[str, str]:
+    if isinstance(usuario, dict):
+        nombre = usuario.get("nombre") or usuario.get("username") or "Usuario Clínico"
+        rol = usuario.get("rol", "medico")
+    else:
+        nombre = getattr(usuario, "nombre", None) or getattr(usuario, "username", None) or "Usuario Clínico"
+        rol = getattr(usuario, "rol", "medico")
+    return str(nombre), str(rol)
 
 
 @router.post("/solicitar-soporte")
@@ -866,13 +902,7 @@ def solicitar_soporte_remoto(
     identidad = obtener_o_crear_identidad()
     inventario = recolectar_inventario_y_metricas()
     url_central = resolver_url_central(identidad)
-
-    if isinstance(usuario, dict):
-        nombre_usuario = usuario.get("nombre") or usuario.get("username") or "Usuario Clínico"
-        rol_usuario = usuario.get("rol", "medico")
-    else:
-        nombre_usuario = getattr(usuario, "nombre", None) or getattr(usuario, "username", None) or "Usuario Clínico"
-        rol_usuario = getattr(usuario, "rol", "medico")
+    nombre_usuario, rol_usuario = _extraer_datos_usuario(usuario)
 
     snapshot = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
@@ -910,4 +940,78 @@ def solicitar_soporte_remoto(
         raise HTTPException(
             status_code=502,
             detail=f"No se pudo contactar la Central NOC en {url_central}: {str(e)}",
+        )
+
+
+@router.get("/mis-tickets")
+def listar_mis_tickets_clinica(usuario=Depends(obtener_usuario_actual)):
+    identidad = obtener_o_crear_identidad()
+    url_central = resolver_url_central(identidad)
+    try:
+        tickets = solicitar_central_firmado(
+            "GET",
+            "/api/v1/node/tickets",
+            query_params={"server_uuid": identidad["server_uuid"]},
+            url_base=url_central,
+        )
+        return {
+            "server_uuid": identidad["server_uuid"],
+            "cliente_nombre": identidad["cliente_nombre"],
+            "tickets": tickets if isinstance(tickets, list) else [],
+        }
+    except Exception as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudieron consultar los tickets en Central NOC: {str(e)}",
+        )
+
+
+@router.get("/mis-tickets/{codigo_ticket}/mensajes")
+def obtener_chat_publico_ticket(codigo_ticket: str, usuario=Depends(obtener_usuario_actual)):
+    identidad = obtener_o_crear_identidad()
+    url_central = resolver_url_central(identidad)
+    try:
+        return solicitar_central_firmado(
+            "GET",
+            f"/api/v1/node/tickets/{urllib.parse.quote(codigo_ticket)}/messages",
+            query_params={"server_uuid": identidad["server_uuid"]},
+            url_base=url_central,
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudieron cargar los mensajes del ticket: {str(e)}",
+        )
+
+
+@router.post("/mis-tickets/{codigo_ticket}/mensajes")
+def enviar_mensaje_chat_clinica(
+    codigo_ticket: str,
+    payload: MensajeChatHospitalIn,
+    usuario=Depends(obtener_usuario_actual),
+):
+    texto = (payload.mensaje or "").strip()
+    if not texto:
+        raise HTTPException(status_code=400, detail="El mensaje no puede estar vacío.")
+
+    identidad = obtener_o_crear_identidad()
+    url_central = resolver_url_central(identidad)
+    nombre_usuario, rol_usuario = _extraer_datos_usuario(usuario)
+
+    try:
+        return solicitar_central_firmado(
+            "POST",
+            f"/api/v1/node/tickets/{urllib.parse.quote(codigo_ticket)}/messages",
+            payload={
+                "server_uuid": identidad["server_uuid"],
+                "autor_nombre": nombre_usuario,
+                "autor_rol": rol_usuario,
+                "mensaje": texto,
+            },
+            url_base=url_central,
+        )
+    except Exception as e:
+        raise HTTPException(
+            status_code=502,
+            detail=f"No se pudo enviar el mensaje a Central NOC: {str(e)}",
         )
