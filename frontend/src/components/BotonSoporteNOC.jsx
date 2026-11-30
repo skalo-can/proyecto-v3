@@ -7,7 +7,7 @@ const isLocalhost =
   window.location.hostname === "127.0.0.1";
 
 const API_BASE = isLocalhost
-  ? "http://192.168.5.21:8000"
+  ? "http://localhost:8000"
   : import.meta.env.VITE_API_URL || window.API_URL || window.location.origin;
 
 function traducirEstado(estado, isEn) {

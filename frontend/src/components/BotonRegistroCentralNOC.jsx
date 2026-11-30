@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+﻿import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import "./BotonSoporteNOC.css";
 
@@ -7,7 +7,7 @@ const isLocalhost =
   window.location.hostname === "127.0.0.1";
 
 const API_BASE = isLocalhost
-  ? "http://192.168.5.21:8000"
+  ? "http://localhost:8000"
   : import.meta.env.VITE_API_URL || window.API_URL || window.location.origin;
 
 function traducirEstado(estado, isEn) {
@@ -221,7 +221,7 @@ export default function BotonSoporteNOC() {
         className="noc-support-trigger"
         title={isEn ? "Call MI_PACS Remote Help Desk" : "Llamar a Mesa de Ayuda MI_PACS"}
       >
-        <span>🎧</span>
+        <span>ðŸŽ§</span>
         <span>{isEn ? "Help Desk" : "Mesa de Ayuda"}</span>
       </button>
 
@@ -233,25 +233,25 @@ export default function BotonSoporteNOC() {
           >
             <div className="noc-support-header">
               <span className="noc-support-title">
-                🛰️ {isEn ? "MI_PACS Central — Remote Help Desk" : "Central MI_PACS — Soporte Remoto"}
+                ðŸ›°ï¸ {isEn ? "MI_PACS Central â€” Remote Help Desk" : "Central MI_PACS â€” Soporte Remoto"}
               </span>
               <button
                 type="button"
                 onClick={() => setAbierto(false)}
                 className="noc-support-close"
               >
-                ✕
+                âœ•
               </button>
             </div>
 
-            {/* PESTAÑAS DE NAVEGACIÓN */}
+            {/* PESTAÃ‘AS DE NAVEGACIÃ“N */}
             <div className="noc-support-tabs">
               <button
                 type="button"
                 onClick={() => setVista("nuevo")}
                 className={`noc-support-tab ${vista === "nuevo" ? "active" : ""}`}
               >
-                ➕ {isEn ? "New Support Call" : "Nueva Llamada"}
+                âž• {isEn ? "New Support Call" : "Nueva Llamada"}
               </button>
               <button
                 type="button"
@@ -261,7 +261,7 @@ export default function BotonSoporteNOC() {
                 }}
                 className={`noc-support-tab ${vista === "chat" ? "active" : ""}`}
               >
-                💬 {isEn ? "My Tickets & Live Chat" : "Mis Tickets y Chat en Vivo"} (
+                ðŸ’¬ {isEn ? "My Tickets & Live Chat" : "Mis Tickets y Chat en Vivo"} (
                 {ticketsActivosCount})
               </button>
             </div>
@@ -271,7 +271,7 @@ export default function BotonSoporteNOC() {
                 <div className="noc-support-grid">
                   <div>
                     <label className="noc-support-label">
-                      {isEn ? "Affected Module" : "Módulo Afectado"}
+                      {isEn ? "Affected Module" : "MÃ³dulo Afectado"}
                     </label>
                     <select
                       value={modulo}
@@ -279,7 +279,7 @@ export default function BotonSoporteNOC() {
                       className="noc-support-input"
                     >
                       <option value="VISOR_MPR3D">Visor MPR 3D / 2D</option>
-                      <option value="DICOM_SCP">Recepción Modalidades (DICOM)</option>
+                      <option value="DICOM_SCP">RecepciÃ³n Modalidades (DICOM)</option>
                       <option value="RIS_AGENDA">RIS / Agenda / Informes</option>
                       <option value="NAS_BACKUP">Almacenamiento NAS / Respaldos</option>
                       <option value="RED_TUNEL">Conectividad / Acceso Remoto</option>
@@ -297,7 +297,7 @@ export default function BotonSoporteNOC() {
                     >
                       <option value="MEDIA">{isEn ? "Medium" : "Media"}</option>
                       <option value="ALTA">{isEn ? "High" : "Alta"}</option>
-                      <option value="CRITICA">{isEn ? "Critical (Emergency)" : "Crítica (Urgencia)"}</option>
+                      <option value="CRITICA">{isEn ? "Critical (Emergency)" : "CrÃ­tica (Urgencia)"}</option>
                     </select>
                   </div>
                 </div>
@@ -313,28 +313,28 @@ export default function BotonSoporteNOC() {
                     placeholder={
                       isEn
                         ? "E.g., Chest CT volume takes too long to open in 3D..."
-                        : "Ej. El estudio de tórax no carga en reconstrucción 3D..."
+                        : "Ej. El estudio de tÃ³rax no carga en reconstrucciÃ³n 3D..."
                     }
                     className="noc-support-input noc-support-textarea"
                   />
                 </div>
 
                 <div className="noc-support-note">
-                  🛡️{" "}
+                  ðŸ›¡ï¸{" "}
                   {isEn
                     ? "System telemetry, NAS status, and WebGL diagnostics will be attached automatically."
-                    : "Se adjuntará automáticamente el diagnóstico técnico del servidor, estado del NAS y GPU."}
+                    : "Se adjuntarÃ¡ automÃ¡ticamente el diagnÃ³stico tÃ©cnico del servidor, estado del NAS y GPU."}
                 </div>
 
                 {resultado?.ok && (
                   <div className="noc-support-success">
-                    ✅ {isEn ? "Ticket registered at Central NOC:" : "Ticket registrado en la Central NOC:"}{" "}
+                    âœ… {isEn ? "Ticket registered at Central NOC:" : "Ticket registrado en la Central NOC:"}{" "}
                     <strong>{resultado.codigo}</strong>
                   </div>
                 )}
 
                 {resultado && !resultado.ok && (
-                  <div className="noc-support-error">⚠️ {resultado.error}</div>
+                  <div className="noc-support-error">âš ï¸ {resultado.error}</div>
                 )}
 
                 <div className="noc-support-actions">
@@ -372,7 +372,7 @@ export default function BotonSoporteNOC() {
                       className="noc-mini-refresh"
                       title={isEn ? "Refresh" : "Actualizar"}
                     >
-                      ↻
+                      â†»
                     </button>
                   </div>
 
@@ -382,7 +382,7 @@ export default function BotonSoporteNOC() {
                     </div>
                   ) : tickets.length === 0 ? (
                     <div className="noc-chat-placeholder">
-                      {isEn ? "No tickets registered yet." : "Aún no hay tickets registrados."}
+                      {isEn ? "No tickets registered yet." : "AÃºn no hay tickets registrados."}
                     </div>
                   ) : (
                     <div className="noc-ticket-items">
@@ -403,7 +403,7 @@ export default function BotonSoporteNOC() {
                           </div>
                           <div className="noc-ticket-item-desc">{tk.descripcion}</div>
                           <div className="noc-ticket-item-tech">
-                            👷 {tk.tecnico_asignado || (isEn ? "Awaiting engineer" : "En espera de técnico")}
+                            ðŸ‘· {tk.tecnico_asignado || (isEn ? "Awaiting engineer" : "En espera de tÃ©cnico")}
                           </div>
                         </button>
                       ))}
@@ -411,7 +411,7 @@ export default function BotonSoporteNOC() {
                   )}
                 </div>
 
-                {/* HILO DE CONVERSACIÓN DERECHO */}
+                {/* HILO DE CONVERSACIÃ“N DERECHO */}
                 <div className="noc-chat-thread-box">
                   {!ticketActivo ? (
                     <div className="noc-chat-placeholder">
@@ -425,7 +425,7 @@ export default function BotonSoporteNOC() {
                         <div>
                           <strong style={{ color: "#fbbf24" }}>{ticketActivo}</strong>
                           <span style={{ marginLeft: "8px", fontSize: "11.5px", color: "#cbd5e1" }}>
-                            👷{" "}
+                            ðŸ‘·{" "}
                             {detalleChat.tecnico_asignado ||
                               (isEn ? "NOC Support Team" : "Equipo de Soporte NOC")}
                           </span>
@@ -442,7 +442,7 @@ export default function BotonSoporteNOC() {
                           <div className="noc-chat-placeholder">
                             {isEn
                               ? "No messages in this thread yet. Write below to contact NOC."
-                              : "Aún no hay mensajes en este hilo. Escribe abajo para comunicarte con el NOC."}
+                              : "AÃºn no hay mensajes en este hilo. Escribe abajo para comunicarte con el NOC."}
                           </div>
                         ) : (
                           detalleChat.mensajes.map((m) => {
@@ -456,7 +456,7 @@ export default function BotonSoporteNOC() {
                               >
                                 <div className="noc-msg-header">
                                   <strong>
-                                    {esSoporteNoc ? "🛰️ " : "🏥 "}
+                                    {esSoporteNoc ? "ðŸ›°ï¸ " : "ðŸ¥ "}
                                     {m.autor_nombre}
                                   </strong>
                                   <span>
@@ -475,7 +475,7 @@ export default function BotonSoporteNOC() {
 
                       {errorChat && (
                         <div className="noc-support-error" style={{ margin: "0 10px 8px" }}>
-                          ⚠️ {errorChat}
+                          âš ï¸ {errorChat}
                         </div>
                       )}
 
